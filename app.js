@@ -171,15 +171,24 @@ const spont = () => !isOpen() ? [] : P.rides.filter(r => !S.wish[r.id] && !S.don
 /* ---------- Pause ---------- */
 const FOOD = Object.fromEntries(P.food.map(f => [f.id, f]));
 function fstat(f) {
+  if (f.zu && L[f.id]?.s !== "OPERATING") return "closed"; // seit Wochen zu
   if (S.set.demo) return parseInt(f.id.slice(0, 4), 16) % 6 ? "open" : "closed";
   if (!isOpen()) return "plan";
   const l = L[f.id]; if (!l || berlin(live.at).d !== now().d) return "unknown";
   return l.s === "OPERATING" ? "open" : "closed";
 }
+const MODES = [["rest", "Ausruhen"], ["cafe", "Café"], ["meal", "Restaurant"], ["all", "Alles"]];
+const inMode = (f, m) => m === "all" || (m === "meal" ? f.art === "R" : m === "cafe" ? f.art === "C" || f.pics.includes("K") : f.drin > 0);
+const fits = f => { const b = S.brk; return inMode(f, b.mode) && (b.mode === "rest" || ((!b.drin || f.drin) && (!b.pic || f.pics.includes(b.pic)))); };
 function places() {
-  const b = S.brk, a = me(), o = { open: 0, plan: 0, unknown: 1 };
-  return P.food.filter(f => fstat(f) !== "closed" && (!b.warm || f.drin) && (b.mode === "eat" ? f.art === "R" || (!b.warm && f.art === "S") : f.art !== "S"))
-    .map(f => ({ f, s: fstat(f), m: walkM(a, f) })).sort((x, y) => o[x.s] - o[y.s] || x.m - y.m).slice(0, 8);
+  const a = me(), o = { open: 0, plan: 0, unknown: 1 };
+  return P.food.filter(f => fits(f) && fstat(f) !== "closed").map(f => ({ f, s: fstat(f), m: walkM(a, f) })).sort((x, y) => o[x.s] - o[y.s] || x.m - y.m);
+}
+/* Naechste Toiletten; doppelt erfasste Haeuschen (unter 25 m auseinander) nur einmal */
+function nearWc() {
+  const a = me(), out = [];
+  for (const x of P.wc.map((w, i) => ({ ...w, i, name: "Toilette", wc: 1, m: walkM(a, w) })).sort((x, y) => x.m - y.m)) { if (!out.some(o => map.distance(o.ll, x.ll) < 25)) out.push(x); if (out.length === 4) break; }
+  return out;
 }
 const nearBench = () => { const a = me(); let b = null; for (const x of P.bank) { const m = walkM(a, x); if (!b || m < b.m) b = { ...x, m, t0: 1 }; } return b; };
 function ranking() {
@@ -228,13 +237,14 @@ function centerOn(ll) { map.flyTo(ll, Math.max(map.getZoom(), 17.75), { animate:
 /* Ziel: Ende der gezeigten Route, sonst der naechste Vorschlag. Eigener Marker, damit es sich von allen anderen abhebt */
 let goal = null, goalMk = null;
 function openGoal() {
+  if (view && view.k !== "area" && view.k !== "station") return; // Details des Ziels sind schon offen
   const id = goal.id;
-  open(RIDE[id] ? { k: "ride", id } : FOOD[id] ? { k: "place", id } : goal.t0 ? { k: "bench" } : { k: "show", id: Object.keys(P.shows).find(k => P.shows[k] === goal) });
+  open(RIDE[id] ? { k: "ride", id } : FOOD[id] ? { k: "place", id } : goal.wc ? { k: "wc", id: goal.i } : goal.t0 ? { k: "bench" } : { k: "show", id: Object.keys(P.shows).find(k => P.shows[k] === goal) });
 }
 function drawGoal(tiny, list, v) {
   if (!goal) { goalMk?.remove(); return; }
-  const r = RIDE[goal.id], n = list.findIndex(x => x.f === goal) + 1, st = r && stat(r), show = !r && !FOOD[goal.id] && goal.name;
-  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : n || (show && v ? hm(v.m) : "●");
+  const r = RIDE[goal.id], n = list.findIndex(x => x.f === goal) + 1, st = r && stat(r), show = !r && !FOOD[goal.id] && !goal.wc && goal.name;
+  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : goal.wc ? "WC" : n || (show && v ? hm(v.m) : "●");
   goalMk ||= mk(goal.ll, "", openGoal, 6000); if (!goalMk._map) goalMk.addTo(map);
   goalMk.setLatLng(goal.ll); goalMk.options.title = goalMk.options.alt = `Ziel: ${name}`;
   setMk(goalMk, `<div class="goal ${tiny ? "tiny" : ""}"><svg viewBox="0 0 48 60" aria-hidden="true"><path d="M24 58C17 46 3 38 3 23a21 21 0 0 1 42 0c0 15-14 23-21 35z"/></svg><i class="${String(tx).length > 3 ? "long" : ""}">${tx}</i><b>${esc(name)}</b></div>`);
@@ -243,7 +253,7 @@ function drawMap() {
   const z = map.getZoom(), big = z >= 17.4, names = z >= 18.1, tiny = z < 16, sel = view?.k === "ride" ? view.id : null;
   const list = S.brk ? places() : [], hot = $("#flash").hidden ? null : flashId;
   for (const k in foodMk) if (goal?.id === k || !list.some(x => x.f.id === k)) { foodMk[k].remove(); delete foodMk[k]; }
-  list.forEach((x, i) => { const f = x.f; if (f === goal) return; foodMk[f.id] ||= mk(f.ll, f.name, () => open({ k: "place", id: f.id }), 2500); setMk(foodMk[f.id], `<div class="pl ${view?.id === f.id ? "sel" : ""}"><i>${i + 1}</i></div>`); });
+  list.forEach((x, i) => { const f = x.f; if (f === goal) return; foodMk[f.id] ||= mk(f.ll, f.name, () => open({ k: "place", id: f.id }), 2500); setMk(foodMk[f.id], `<div class="pl ${view?.id === f.id ? "sel" : ""} ${i > 7 ? "mini" : ""}"><i>${i + 1}</i></div>`); });
   for (const r of P.rides) {
     const gone = r === goal || (sel !== r.id && (hidden(r) || S.brk)); if (gone) { rideMk[r.id].remove(); continue; } if (!rideMk[r.id]._map) rideMk[r.id].addTo(map);
     const st = stat(r), w = S.wish[r.id], d = S.done[r.id], off = st.s === "closed" || st.s === "down", o = travelTo(r).best;
@@ -261,7 +271,7 @@ function drawMap() {
   const gk = goal?.ll.join(), gv = byV[gk]; delete byV[gk]; drawGoal(tiny, list, gv);
   for (const k in venue) if (!byV[k] || !(big || byV[k].plan)) { venue[k].remove(); delete venue[k]; }
   for (const k in byV) if (big || byV[k].plan) { const v = byV[k]; if (!venue[k]) { venue[k] = mk(v.ll, `Show: ${v.ort}`, () => open({ k: "show", id: venue[k]._id }), 400); } venue[k]._id = v.id; setMk(venue[k], `<div class="sh ${v.plan ? "plan" : ""}"><i>${hm(v.m)}</i></div>`); }
-  big || tiny ? areaLb.remove() : areaLb.addTo(map); z >= 17.9 ? wcLy.addTo(map) : wcLy.remove();
+  big || tiny ? areaLb.remove() : areaLb.addTo(map); z >= 17.9 || view?.k === "wc" ? wcLy.addTo(map) : wcLy.remove();
   const p = me(); meMk.setLatLng(p.ll); accC.setLatLng(p.ll).setRadius(p.kind === "gps" ? p.acc : 0);
   meMk.getElement()?.firstChild?.classList.toggle("guess", p.kind !== "gps");
 }
@@ -340,21 +350,33 @@ function routeBlock(to, name) {
 const legend = `<p class="legend"><span class="lg-goal">Ziel</span><span class="lg-wish">Wunsch</span><span style="--v:var(--near)">bis ${NEAR_MIN} Min zu Fuß</span><span style="--v:var(--far)">weiter zu Fuß</span><span style="--v:var(--ep)">EP-Express</span><span style="--v:var(--pb)">Panoramabahn</span><span style="--v:var(--mb)">Monorail</span><span style="--v:var(--off)">zu</span></p>`;
 
 const skipBtn = sh => `<button type="button" class="btn" data-act="skip" data-id="${sh.id}" data-t="${sh.t}">${sh.alt ? `Auslassen, lieber ${sh.alt}` : "Show auslassen"}</button>`;
+const PIC = {
+  M: ["Mahlzeit", "M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21V3c-2.5 1.5-3.5 5-3.5 9.5H17"], F: ["Fingerfood", "M4 10.5C4 7 7.5 5 12 5s8 2 8 5.5zM3 14h18M5 17.5h14c0 1.5-1 2.5-2.5 2.5h-9C6 20 5 19 5 17.5z"],
+  K: ["Kaffee", "M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10.5h1.5a2.5 2.5 0 0 1 0 5H17M8 3v3M12.5 3v3"], T: ["Kuchen, Gebäck", "M3 12l12-7c3.5 1 6 3.5 6 7zM3 12v7h18v-7M3 15.5h18"],
+  S: ["Süßes, Eis", "M7 10a5 5 0 1 1 10 0M5.5 10h13L12 21.5z"], D: ["Getränke", "M6 4h12l-1.5 16h-9zM6.700 10h10.600"],
+};
+const pic = k => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${PIC[k][1]}"/></svg>`;
+const pics = f => f.pics ? `<span class="pics" role="img" aria-label="${[...f.pics].map(k => PIC[k][0]).join(", ")}">${[...f.pics].map(k => `<span title="${PIC[k][0]}">${pic(k)}</span>`).join("")}</span>` : "";
 const segBrk = (k, o) => `<div class="seg">${o.map(([v, l]) => `<button type="button" data-act="brk" data-k="${k}" data-v="${v}" aria-pressed="${String(S.brk[k]) === v}">${l}</button>`).join("")}</div>`;
 const seat = f => f.drin === 2 ? "Plätze drinnen" : f.drin ? "vermutlich Plätze drinnen" : "eher draußen";
 const KIND = { R: "Restaurant", C: "Café/Bar", S: "Imbiss" }, OPEN = { open: "offen", unknown: "Öffnung unbekannt", closed: "zu", plan: "" };
 function vBreak() {
-  const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = isOpen() ? nextShow() : null, bn = nearBench(), eat = b.mode === "eat";
-  let h = `<div class="brk"><h2>${eat ? "Essenspause" : "Pause"}${since > 0 ? ` seit ${since} Min` : ""}</h2><button type="button" class="btn main" data-act="brkend">Pause beenden</button></div>${segBrk("mode", [["rest", "Ausruhen"], ["eat", "Essen"]])}<div style="height:8px"></div>${segBrk("warm", [["true", "Drinnen im Warmen"], ["false", "Auch draußen"]])}`;
+  const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = isOpen() ? nextShow() : null, bn = nearBench(), rest = b.mode === "rest", zu = P.food.filter(f => !f.zu && fits(f) && fstat(f) === "closed").length;
+  let h = `<div class="brk"><h2>Pause${since > 0 ? ` seit ${since} Min` : ""}</h2><button type="button" class="btn main" data-act="brkend">Pause beenden</button></div>${segBrk("mode", MODES)}`;
+  if (!rest) h += `<div class="pf"><button type="button" class="chip" data-act="brk" data-k="drin" aria-pressed="${!!b.drin}">Drinnen</button>${Object.keys(PIC).map(k => `<button type="button" class="chip" data-act="brk" data-k="pic" data-v="${k}" aria-pressed="${b.pic === k}">${pic(k)}${PIC[k][0]}</button>`).join("")}</div>`;
   if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${esc(sh.show.name)} beginnt um ${sh.t}. ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
-  if (!eat && bn) h += `<p style="margin-top:12px"><button type="button" class="opt" style="width:100%" data-act="bench"><span>Nächste Sitzbank<small>draußen, ${Math.max(10, Math.round(bn.m / 10) * 10)} m</small></span><b>${mm(walkMin(bn.m))}</b></button></p>`;
-  h += `<h3>${eat ? "Nächste Restaurants" : "Nächste Cafés und Restaurants"}</h3>`;
-  h += ps.length ? `<ul>${ps.map((x, i) => `<li class="row"><span class="num">${i + 1}</span><button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><p class="muted" style="margin-top:12px">Gehzeiten sind in der Pause gemütlich gerechnet.</p>` : `<p>Gerade ist nichts Passendes offen. Probiere „Auch draußen“.</p>`;
+  if (rest && bn) h += `<p style="margin-top:12px"><button type="button" class="opt" style="width:100%" data-act="bench"><span>Nächste Sitzbank<small>draußen, ${Math.max(10, Math.round(bn.m / 10) * 10)} m</small></span><b>${mm(walkMin(bn.m))}</b></button></p>`;
+  h += `<h3>${{ rest: "Drinnen sitzen", cafe: "Kaffee und Kuchen", meal: "Restaurants", all: "Alles zu essen und zu trinken" }[b.mode]}: ${ps.length} ${isOpen() || S.set.demo ? "zur Auswahl" : "im Park"}</h3>`;
+  h += ps.length ? `<ul>${ps.map((x, i) => `<li class="row"><span class="num">${i + 1}</span><button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small>${pics(x.f)}</span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><p class="muted" style="margin-top:12px">${zu ? `${zu} weitere ${zu === 1 ? "hat" : "haben"} gerade zu. ` : ""}Die Symbole zeigen, was der Park zum Angebot schreibt. Gehzeiten sind gemütlich gerechnet.</p>` : `<p style="margin-top:8px">Dazu ist gerade nichts offen. Nimm einen Filter heraus oder wähle „Alles“.</p>`;
   const t = ps[0]; return { h, route: t && { mode: "walk", m: t.m, t: walkMin(t.m) }, to: t?.f };
 }
 function vPlace(id) {
   const f = FOOD[id], s = fstat(f), rb = routeBlock(f, f.name);
-  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${rb.html}`, route: rb.cur, to: f };
+  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}${rb.html}`, route: rb.cur, to: f };
+}
+function vWc(id) {
+  const ws = nearWc(), w = ws.find(x => x.i === +id) || (id != null && id !== "" ? { ...P.wc[id], i: +id, name: "Toilette", wc: 1, m: walkM(me(), P.wc[id]) } : ws[0]), o = { mode: "walk", m: w.m, t: walkMin(w.m) }, rest = ws.filter(x => x.i !== w.i).slice(0, 3);
+  return { h: `${back}<h2>${w.i === ws[0].i ? "Nächste Toilette" : "Toilette"}</h2><p class="sum"><strong>${mm(o.t)} zu Fuß</strong>${w.bf ? ", rollstuhlgerecht" : ""}</p>${steps(o, "Toilette")}<h3>Weitere in der Nähe</h3><ul>${rest.map(x => `<li class="row"><button type="button" class="go" data-act="wc" data-id="${x.i}"><span class="tx"><strong>Toilette</strong><small>${Math.round(x.m / 10) * 10} m Fußweg${x.bf ? " · rollstuhlgerecht" : ""}</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul>`, route: o, to: w };
 }
 function vBench() { const b = nearBench(), rb = routeBlock(b, "Sitzbank"); return { h: `${back}<h2>Nächste Sitzbank</h2><p class="muted">Draußen. Ob gerade ein Platz frei ist, weiß die App nicht.</p>${rb.html}`, route: rb.cur, to: b }; }
 /* Hinweis auf der Karte: nah und kaum Wartezeit */
@@ -445,10 +467,10 @@ function vArea(id) {
   return { h: `${back}<h2>${esc(a.name)}</h2><h3>Nächste Stationen</h3><ul>${st.map(({ s, m }) => `<li class="row"><button type="button" class="go" data-act="station" data-id="${s.id}"><span class="tx"><strong>${esc(s.name)}</strong><small><span class="via" style="--v:var(--${s.line})">${P.lines[s.line].name}</span>${s.area === id ? " · in diesem Bereich" : ""}</small></span><span class="w">${Math.max(1, Math.round(walkMin(m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><h3>Attraktionen</h3><ul>${rs.map(r => rideRow(r)).join("")}</ul>${sh.length ? `<h3>Shows</h3>${sh.map(i => showCard(i)).join("")}` : ""}` };
 }
 function render(fit) {
-  const b = $("#body"), top = b.scrollTop;
-  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench }[view.k](view.id) : { now: vNow, rides: vRides, shows: vShows, lines: vLines }[tab]();
+  const b = $("#body"), top = b.scrollTop, side = $(".pf")?.scrollLeft;
+  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench, wc: vWc }[view.k](view.id) : { now: vNow, rides: vRides, shows: vShows, lines: vLines }[tab]();
   $("#tools").hidden = !!view || tab !== "rides";
-  b.innerHTML = v.h; b.scrollTop = fit === undefined ? top : 0;
+  b.innerHTML = v.h; if (side && $(".pf")) $(".pf").scrollLeft = side; b.scrollTop = fit === undefined ? top : 0;
   document.querySelectorAll("#tabs button").forEach(x => x.dataset.tab === tab && !view ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"));
   goal = v.to || (view || tab !== "now" ? vNow().to : null) || null;
   drawRoute(v.route, v.to, fit === true && !!view);
@@ -502,7 +524,7 @@ function drawSettings() {
   <fieldset><legend><label for="kid">Größe der kleinsten Person in cm (optional)</label></legend><input id="kid" type="number" inputmode="numeric" min="60" max="210" value="${S.set.kid || ""}" placeholder="z. B. 118"></fieldset>
   <label class="sw"><span>Hotelgast<small>Mit Station „Hotels“ und früherem Einlass</small></span><input type="checkbox" data-set="hotel" ${S.set.hotel ? "checked" : ""}></label>
   <fieldset><legend>Darstellung</legend>${seg("theme", { auto: "Automatisch", light: "Hell", dark: "Dunkel" })}</fieldset>
-  <fieldset><legend>Auswahl übertragen</legend><p class="muted" style="margin-bottom:8px">Die Auswahl liegt nur auf diesem Gerät. Mit dem Link kommt sie auf ein anderes.</p><div class="btns" style="margin:0 0 8px"><button type="button" class="btn" data-act="share">Link kopieren</button></div><input id="imp" type="text" placeholder="Link hier einfügen" aria-label="Link mit Auswahl einfügen" autocomplete="off"></fieldset>
+  <fieldset><legend>Auswahl übertragen</legend><p class="muted" style="margin-bottom:8px">Die Auswahl liegt nur auf diesem Gerät. Mit dem Link kommt sie auf ein anderes.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><input id="imp" type="text" placeholder="Link hier einfügen" aria-label="Link mit Auswahl einfügen" autocomplete="off"></fieldset>
   <label class="sw"><span>Testmodus<small>Zum Ausprobieren zu Hause, mit ausgedachten Wartezeiten</small></span><input type="checkbox" data-set="demo" ${S.set.demo ? "checked" : ""}></label>
   <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
 }
@@ -530,6 +552,7 @@ document.addEventListener("click", e => {
     save(); if (view && !o) { view = null; tab = "now"; hist.length = 0; } update(o ? undefined : false);
     if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; if (!w) delete S.wish[id]; save(); update(); });
   }
+  else if (act === "wc") { if (view?.k === "wc") view = hist.pop() || null; open({ k: "wc", id }); }
   else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench") open({ k: act, id });
   else if (act === "back") { view = hist.pop() || null; routeMode = "best"; update(false); }
   else if (act === "mode") { routeMode = b.dataset.m; render(true); }
@@ -539,8 +562,8 @@ document.addEventListener("click", e => {
     if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(false);
     toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; save(); update(); });
   }
-  else if (act === "pause") { if (!S.brk) { S.brk = { d: now().d, m: now().m, mode: "rest", warm: true }; save(); } tab = "now"; view = null; hist.length = 0; if (!wide() && snap !== 1) setSheet(1); moved(); fitBreak(); }
-  else if (act === "brk") { const v = b.dataset.v; S.brk[b.dataset.k] = v === "true" ? true : v === "false" ? false : v; save(); update(); fitBreak(); }
+  else if (act === "pause") { if (!S.brk) { S.brk = { d: now().d, m: now().m, mode: "rest", drin: false, pic: "" }; save(); } tab = "now"; view = null; hist.length = 0; if (!wide() && snap !== 1) setSheet(1); moved(); fitBreak(); }
+  else if (act === "brk") { const k = b.dataset.k, v = b.dataset.v; if (k === "drin") S.brk.drin = !S.brk.drin; else S.brk[k] = k === "pic" && S.brk.pic === v ? "" : v; save(); update(); fitBreak(); }
   else if (act === "brkend") { S.brk = null; save(); moved(); fitPark(); toast("Weiter geht’s."); }
   else if (act === "showall") { showAll = !showAll; update(); }
   else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
@@ -553,6 +576,7 @@ document.addEventListener("click", e => {
   else if (act === "pick") { $("#dlg").close(); pick = true; $("#map").style.cursor = "crosshair"; if (!wide()) setSheet(0); toast("Tippe auf der Karte auf deinen Standort."); }
   else if (act === "settings") { drawSettings(); $("#dlg").showModal(); }
   else if (act === "set") { S.set[b.dataset.k] = b.dataset.v; save(); theme(); drawSettings(); moved(); }
+  else if (act === "send") navigator.share({ title: "Parkbegleiter", text: "Unsere Auswahl für den Europa-Park", url: location.href.split("#")[0] + shareHash() }).catch(e => { if (e.name !== "AbortError") toast("Teilen klappt hier nicht. Nutze „Link kopieren“."); });
   else if (act === "share") { const u = location.href.split("#")[0] + shareHash(); navigator.clipboard?.writeText(u).then(() => { b.textContent = "Kopiert"; }, () => { $("#imp").value = u; $("#imp").select(); }) ?? ($("#imp").value = u); }
   else if (act === "newday") { const o = { done: S.done, plan: S.plan }; S.done = {}; S.plan = {}; S.brk = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Die Wunschliste bleibt.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
 });
@@ -574,6 +598,7 @@ setInterval(() => { if (!document.hidden) refresh(); }, 120000);
 setInterval(() => { if (!document.hidden) { TR = {}; update(); } }, 30000);
 
 /* ---------- Start ---------- */
+if (S.brk && !MODES.some(m => m[0] === S.brk.mode)) S.brk.mode = "all"; // aelterer Stand
 if (S.brk && (S.brk.d !== now().d || now().m - S.brk.m > 180 || now().m < S.brk.m)) S.brk = null; // alte Pause verfaellt
 theme(); setSheet(1); drawChips(); fitPark(); map.fire("zoomend"); update(false); refresh();
 if (S.gps) startGps(false);

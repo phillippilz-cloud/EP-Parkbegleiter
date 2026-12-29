@@ -87,6 +87,7 @@ ul,ol{list-style:none}
 #src a{color:inherit;pointer-events:auto}
 #ctrl{position:fixed;z-index:1000;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));display:grid;gap:8px}
 #ctrl button{width:46px;height:46px;border:0;border-radius:12px;background:var(--bg);box-shadow:0 1px 6px #0003;display:grid;place-items:center}
+#wc{font-weight:800;font-size:15px}
 #ctrl svg{width:23px;height:23px}
 #gps.on{background:var(--ep);color:var(--bg)}
 
@@ -103,6 +104,7 @@ ul,ol{list-style:none}
 @keyframes puls{from{transform:scale(.7);opacity:1}to{transform:scale(1.7);opacity:0}}
 .pl{display:grid;place-items:center;width:44px;height:44px;margin:-22px 0 0 -22px}
 .pl i{font-style:normal;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--rest);color:var(--bg);border:2px solid var(--bg);font-weight:700;box-shadow:0 1px 4px #0005}
+.pl.mini i{width:22px;height:22px;border-radius:7px;font-size:11px;border-width:1.5px}
 .pl.sel i{outline:4px solid color-mix(in srgb,var(--rest) 45%,transparent)}
 
 /* Bogen unten */
@@ -156,6 +158,14 @@ h3{font-size:14px;color:var(--ink2);font-weight:600;margin:20px 0 4px}
 .ask{border:1px solid var(--rule);border-radius:14px;padding:12px 16px 14px;margin-bottom:10px}
 .brk{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 .num{flex:none;width:28px;height:28px;border-radius:8px;background:var(--rest);color:var(--bg);display:grid;place-items:center;font-weight:700;font-size:14px;margin-right:8px}
+.pf{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:10px -16px 0;padding:2px 16px}
+.pf .chip{display:flex;align-items:center;gap:6px;flex:none}
+.pf svg,.pics svg,.pl2 svg{width:19px;height:19px;flex:none}
+.pics{display:flex;gap:7px;margin-top:5px;color:var(--rest)}
+.pics span{display:flex}
+.pl2{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:14px}
+.pl2 span{display:flex;align-items:center;gap:6px}
+.pl2 svg{color:var(--rest)}
 .btn.slim{margin:8px 0 2px;font-size:14.5px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .two label{display:flex;align-items:center;gap:8px}
