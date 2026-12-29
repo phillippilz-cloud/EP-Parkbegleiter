@@ -3,6 +3,8 @@
 const P = window.PARK, $ = s => document.querySelector(s);
 const API = "https://api.themeparks.wiki/v1/entity/639738d3-9574-4f60-ab5b-4c392901320b/";
 const NEAR_MIN = 5;          // bis zu so vielen Gehminuten gilt eine Attraktion als fusslaeufig
+const VL_BUFFER = 5;         // so viele Minuten vor Ende des VirtualLine-Fensters am Eingang sein
+const VL_STAY = 15;          // angenommene Dauer an der Attraktion mit VirtualLine: Restwartezeit und Fahrt
 const RIDE_MIN = 6;          // angenommene Dauer einer Fahrt inkl. Ein- und Ausstieg
 const NO_LIVE_WAIT = 5;      // angenommene Wartezeit, wenn es keine Live-Daten gibt
 const SHOW_BUFFER = 8;       // so viele Minuten vor Showbeginn am Ort sein
@@ -12,7 +14,7 @@ const RIDE = Object.fromEntries(P.rides.map(r => [r.id, r]));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 /* ---------- Zustand ---------- */
-const DEF = { hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
+const DEF = { vl: {}, hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } };
 const S = { ...DEF, ...load("pb-state", {}) }; S.set = { ...DEF.set, ...S.set };
@@ -155,12 +157,25 @@ function nextShow() {
   for (const id in S.plan) {
     const s = P.shows[id]; if (!s) continue;
     const x = timesOf(id).filter(t => S.plan[id].includes(t.t) && t.m > m); if (!x.length) continue;
-    const w = travelTo({ ...s, id }).quick.t; let i = x.findIndex(t => m + w <= t.m + 2); if (i < 0) i = 0;
+    const w = travelTo({ ...s, id }).quick.t; const v = vlAll(), ok = t => m + w <= t.m + 2;
+    let i = x.findIndex(t => ok(t) && !v.some(f => clash(f, s, t))); if (i < 0) i = x.findIndex(ok); if (i < 0) i = 0;
     if (!b || x[i].m < b.m) b = { ...x[i], id, show: s, alt: x[i + 1]?.t };
   }
   return b;
 }
 /* Wunschzeit ist vorbei, spaetere sind noch markiert: nachfragen, ob die Show schon gesehen wurde */
+/* VirtualLine-Reservierungen: S.vl[id] = { d, a: "HH:MM", b: "HH:MM" }. Wer nach b kommt, verliert den Platz. */
+const vlOf = id => { const v = S.vl[id]; return v && v.d === now().d && !S.done[id] && mins(v.b) >= now().m ? { ...v, am: mins(v.a), bm: mins(v.b) } : null; };
+/* m ist so gesetzt, dass wie bei Shows "m - SHOW_BUFFER" die spaeteste Ankunft ergibt */
+const vlFix = id => { const v = vlOf(id); return v && { kind: "vl", id, show: RIDE[id], t: v.a, a: v.am, b: v.bm, bt: v.b, m: v.bm - VL_BUFFER + SHOW_BUFFER }; };
+const vlAll = () => Object.keys(S.vl).filter(id => RIDE[id]).map(vlFix).filter(Boolean).sort((x, y) => x.m - y.m);
+/* Passen Reservierung und Show weder in der einen noch in der anderen Reihenfolge zusammen? */
+const clash = (v, show, x) => v.a + VL_STAY + travel(v.show, show).quick.t > x.m - SHOW_BUFFER && Math.max(x.e, x.m) + travel(show, v.show).quick.t > v.b - VL_BUFFER;
+/* Alle festen Termine, der naechste zuerst */
+const fixes = () => isOpen() ? [nextShow(), ...vlAll()].filter(Boolean).sort((x, y) => x.m - y.m) : [];
+const nextFix = () => fixes()[0] || null;
+const due = f => (f.kind === "vl" ? f.a : f.m - SHOW_BUFFER) - trip(f).t; // Zeitpunkt zum Losgehen
+function askVl() { const id = Object.keys(S.vl).find(id => RIDE[id] && S.vl[id].d === now().d && !S.done[id] && mins(S.vl[id].b) < now().m); return id && { id, ...S.vl[id] }; }
 function askSeen() {
   const m = now().m;
   for (const id in S.plan) { const x = timesOf(id).filter(t => S.plan[id].includes(t.t)), p = x.filter(t => t.m + 5 <= m).at(-1); if (p && P.shows[id] && x.some(t => t.m > m)) return { id, t: p.t }; }
@@ -199,10 +214,10 @@ function benches(max = 5) {
 const bank = n => n > 1 ? `${n} Sitzbänke` : "Sitzbank";
 const resting = () => S.brk?.mode === "rest";
 function ranking() {
-  const n = now().m, sh = isOpen() ? nextShow() : null, close = isOpen() ? hours()?.c : null;
-  return P.rides.filter(r => S.wish[r.id] && !S.done[r.id]).map(r => {
+  const n = now().m, fx = fixes(), close = isOpen() ? hours()?.c : null;
+  return P.rides.filter(r => S.wish[r.id] && !S.done[r.id] && !vlOf(r.id)).map(r => {
     const st = stat(r), tr = travelTo(r).best, wait = rideWait(r), total = tr.t + wait;
-    let late = false; if (sh) late = n + total + RIDE_MIN + travel(r, sh.show).quick.t > sh.m - SHOW_BUFFER;
+    const late = fx.some(f => n + total + RIDE_MIN + travel(r, f.show).quick.t > f.m - SHOW_BUFFER);
     const after = close && n + travelTo(r).quick.t > close;
     return { r, st, tr, wait, total, late, off: st.s === "down" || st.s === "closed" || after, score: total - (S.wish[r.id] === 2 ? 15 : 0) + (late ? 500 : 0) };
   }).sort((a, b) => a.off - b.off || a.score - b.score);
@@ -252,7 +267,7 @@ function openGoal() {
 function drawGoal(tiny, list, v) {
   if (!goal) { goalMk?.remove(); return; }
   const r = RIDE[goal.id], n = list.findIndex(x => x.f === goal) + 1, st = r && stat(r), show = !r && !FOOD[goal.id] && !goal.wc && goal.name;
-  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : goal.wc ? "WC" : goal.t0 ? BANK : n || (show && v ? hm(v.m) : "●");
+  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : vlOf(r.id) ? S.vl[r.id].a : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : goal.wc ? "WC" : goal.t0 ? BANK : n || (show && v ? hm(v.m) : "●");
   goalMk ||= mk(goal.ll, "", openGoal, 6000); if (!goalMk._map) goalMk.addTo(map);
   goalMk.setLatLng(goal.ll); goalMk.options.title = goalMk.options.alt = `Ziel: ${name}`;
   setMk(goalMk, `<div class="goal ${tiny ? "tiny" : ""}"><svg viewBox="0 0 48 60" aria-hidden="true"><path d="M24 58C17 46 3 38 3 23a21 21 0 0 1 42 0c0 15-14 23-21 35z"/></svg><i class="${!goal.t0 && String(tx).length > 3 ? "long" : ""}">${tx}</i><b>${esc(name)}</b></div>`);
@@ -270,7 +285,7 @@ function drawMap() {
     const gone = r === goal || (sel !== r.id && (hidden(r) || S.brk)); if (gone) { rideMk[r.id].remove(); continue; } if (!rideMk[r.id]._map) rideMk[r.id].addTo(map);
     const st = stat(r), w = S.wish[r.id], d = S.done[r.id], off = st.s === "closed" || st.s === "down", o = travelTo(r).best;
     const c = ["mk", (big || w || sel === r.id || hot === r.id) && "big", hot === r.id && "hot", w && "wish", tiny && "tiny", (off || d) && "state", off && !d && "off", d && "done", sel === r.id && "sel"].filter(Boolean).join(" ");
-    const show = big || w || d || off || sel === r.id || hot === r.id, tx = !show ? "" : d ? "✓" : off ? "×" : st.w != null ? st.w : w ? "★" : "";
+    const show = big || w || d || off || sel === r.id || hot === r.id, tx = !show ? "" : d ? "✓" : vlOf(r.id) ? S.vl[r.id].a : off ? "×" : st.w != null ? st.w : w ? "★" : "";
     setMk(rideMk[r.id], `<div class="${c}" style="--c:var(--${reach(o)})"><i>${tx}</i>${names || sel === r.id ? `<b>${esc(r.name)}</b>` : ""}</div>`, sel === r.id ? 3000 : w ? 1000 : off ? -200 : 0);
   }
   for (const s of Object.values(P.stations)) {
@@ -344,7 +359,7 @@ function rideRow(r, o = {}) {
   const w = S.wish[r.id], d = S.done[r.id], tr = travelTo(r).best;
   const btn = o.check ? `<button type="button" class="ico chk ${d ? "on" : ""}" data-act="done" data-id="${r.id}" aria-pressed="${!!d}" aria-label="${esc(r.name)} erledigt">${I.chk(d)}</button>`
     : `<button type="button" class="ico star ${w ? "on" : ""} ${w === 2 ? "must" : ""}" data-act="wish" data-id="${r.id}" aria-pressed="${!!w}" aria-label="${esc(r.name)} auf die Wunschliste">${I.star}</button>`;
-  return `<li class="row ${d ? "done" : ""}">${btn}<button type="button" class="go" data-act="ride" data-id="${r.id}"><span class="tx"><strong>${esc(r.name)}</strong><small>${esc(P.areas[r.area].name)} · ${viaTxt(tr)}${unfit(r) ? " · " + unfit(r) : ""}${o.note ? " · " + o.note : ""}</small></span>${waitBox(r)}</button></li>`;
+  return `<li class="row ${d ? "done" : ""}">${btn}<button type="button" class="go" data-act="ride" data-id="${r.id}"><span class="tx"><strong>${esc(r.name)}</strong><small>${esc(P.areas[r.area].name)} · ${viaTxt(tr)}${unfit(r) ? " · " + unfit(r) : ""}${vlOf(r.id) ? ` · <b class="vlt">VirtualLine ${S.vl[r.id].a} bis ${S.vl[r.id].b}</b>` : ""}${o.note ? " · " + o.note : ""}</small></span>${waitBox(r)}</button></li>`;
 }
 const nextStops = (ln, x, y) => { const s = stopsOf(ln), i = s.indexOf(x), o = []; for (let k = 1; k < s.length; k++) { const n = s[(i + k) % s.length]; if (n === y) break; o.push(n.name); } return o; };
 function steps(o, name, extra = "") {
@@ -374,10 +389,10 @@ const seat = f => f.drin === 2 ? "Plätze drinnen" : f.drin ? "vermutlich Plätz
 const KIND = { R: "Restaurant", C: "Café/Bar", S: "Imbiss" }, OPEN = { open: "offen", unknown: "Öffnung unbekannt", closed: "zu", plan: "" };
 const placeRow = (x, n) => `<li class="row">${n ? `<span class="num">${n}</span>` : ""}<button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small>${pics(x.f)}</span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`;
 function vBreak() {
-  const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = isOpen() ? nextShow() : null, bs = benches(), rest = b.mode === "rest", zu = P.food.filter(f => !f.zu && fits(f) && fstat(f) === "closed").length;
+  const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = nextFix(), bs = benches(), rest = b.mode === "rest", zu = P.food.filter(f => !f.zu && fits(f) && fstat(f) === "closed").length;
   let h = `<div class="brk"><h2>Pause${since > 0 ? ` seit ${since} Min` : ""}</h2><button type="button" class="btn main" data-act="brkend">Pause beenden</button></div>${segBrk("mode", MODES)}`;
   if (!rest) h += `<div class="pf"><button type="button" class="chip" data-act="brk" data-k="drin" aria-pressed="${!!b.drin}">Drinnen</button>${Object.keys(PIC).map(k => `<button type="button" class="chip" data-act="brk" data-k="pic" data-v="${k}" aria-pressed="${b.pic === k}">${pic(k)}${PIC[k][0]}</button>`).join("")}</div>`;
-  if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${esc(sh.show.name)} beginnt um ${sh.t}. ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
+  if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${sh.kind === "vl" ? `VirtualLine für ${esc(sh.show.name)}: ${sh.t} bis ${sh.bt}.` : `${esc(sh.show.name)} beginnt um ${sh.t}.`} ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
   if (rest) {
     h += `<h3>Nächste Sitzbänke</h3><ul>${bs.map((x, i) => `<li class="row"><span class="num">${i + 1}</span><button type="button" class="go" data-act="bench" data-id="${x.i}"><span class="tx"><strong>${bank(x.n)}</strong><small>draußen · ${Math.max(10, Math.round(x.m / 10) * 10)} m</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul>`;
     h += `<h3>Drinnen im Warmen</h3>${ps.length ? `<ul>${ps.slice(0, 5).map(x => placeRow(x)).join("")}</ul>` : "<p>Gerade hat nichts offen.</p>"}${ps.length > 5 ? `<button type="button" class="btn slim" data-act="indoor">Alle ${ps.length} drinnen zeigen</button>` : ""}`;
@@ -395,6 +410,17 @@ function vWc(id) {
   const ws = nearWc(), w = ws.find(x => x.i === +id) || (id != null && id !== "" ? { ...P.wc[id], i: +id, name: "Toilette", wc: 1, m: walkM(me(), P.wc[id]) } : ws[0]), o = { mode: "walk", m: w.m, t: walkMin(w.m) }, rest = ws.filter(x => x.i !== w.i).slice(0, 3);
   return { h: `${back}<h2>${w.i === ws[0].i ? "Nächste Toilette" : "Toilette"}</h2><p class="sum"><strong>${mm(o.t)} zu Fuß</strong>${w.bf ? ", rollstuhlgerecht" : ""}</p>${steps(o, "Toilette")}<h3>Weitere in der Nähe</h3><ul>${rest.map(x => `<li class="row"><button type="button" class="go" data-act="wc" data-id="${x.i}"><span class="tx"><strong>Toilette</strong><small>${Math.round(x.m / 10) * 10} m Fußweg${x.bf ? " · rollstuhlgerecht" : ""}</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul>`, route: o, to: w };
 }
+/* Uebersicht der VirtualLine-Reservierungen */
+function vVls() {
+  const n = now().m, op = isOpen(), m = nextShow(), btn = (act, id, t, c = "") => `<button type="button" class="btn${c}" data-act="${act}" data-id="${id}">${t}</button>`;
+  const list = vlAll().sort((a, b) => a.a - b.a), past = Object.keys(S.vl).filter(id => RIDE[id] && S.vl[id].d === now().d && !S.done[id] && mins(S.vl[id].b) < n);
+  const info = f => { const go = due(f), last = f.b - VL_BUFFER - trip(f).t; return !op ? "" : go > n + 1 ? ` Gegen ${hm(go)} losgehen.` : last >= n ? ` <strong>Jetzt los, spätestens um ${hm(last)}.</strong>` : " <strong>Jetzt sofort los, es wird knapp.</strong>"; };
+  const card = (id, h) => `<div class="show"><button type="button" class="hd" data-act="ride" data-id="${id}"><strong>${esc(RIDE[id].name)}</strong><small class="muted">${esc(P.areas[RIDE[id].area].name)}</small></button>${h}</div>`;
+  return { h: `${back}<h2>VirtualLine</h2>${op && m ? clashes().map(t => `<div class="alert"><strong>Das wird zeitlich eng</strong><br>${t}</div>`).join("") : ""}`
+    + (list.length ? list.map(f => card(f.id, `<p><strong>${f.t} bis ${f.bt} Uhr.</strong>${info(f)}</p><div class="btns">${btn("vl", f.id, "Ändern")}${btn("vldel", f.id, "Entfernen")}</div>`)).join("") : `<p class="muted">Noch keine Reservierung eingetragen. Reserviert wird in der offiziellen Europa-Park-App.</p>`)
+    + `<div class="btns" style="margin-top:14px"><button type="button" class="btn main" data-act="vl">${list.length ? "Weitere eintragen" : "VirtualLine eintragen"}</button></div>`
+    + (past.length ? `<h3>Zeitraum vorbei</h3>${past.map(id => card(id, `<p class="muted">${S.vl[id].a} bis ${S.vl[id].b} Uhr. Seid ihr gefahren?</p><div class="btns">${btn("done", id, "Ja, abhaken")}${btn("vldel", id, "Nein")}</div>`)).join("")}` : "") };
+}
 function vBench(id) {
   const bs = benches(), x = P.bank[id], b = bs.find(o => o.i === +id) || (x ? { ...x, i: +id, n: 1, t0: 1, m: walkM(me(), x) } : bs[0]), rb = routeBlock(b, "Sitzbank");
   return { h: `${back}<h2>${bank(b.n)}</h2><p class="muted">Draußen. Ob gerade ein Platz frei ist, weiß die App nicht.</p>${rb.html}`, route: rb.cur, to: b };
@@ -402,38 +428,53 @@ function vBench(id) {
 /* Hinweis auf der Karte: nah und kaum Wartezeit */
 let flashId = null, flashAt = 0; const flashSeen = {};
 function flash() {
-  const el = $("#flash"), sp = spont(), sh = isOpen() ? nextShow() : null, t = Date.now();
-  const quiet = S.brk || view || me().kind === "start" || (!wide() && snap === 2) || (sh && sh.m - SHOW_BUFFER - trip(sh).t - now().m < 20);
+  const el = $("#flash"), sp = spont(), sh = nextFix(), t = Date.now();
+  const quiet = S.brk || view || me().kind === "start" || (!wide() && snap === 2) || (sh && due(sh) - now().m < 20);
   if (flashId && (!sp.some(r => r.id === flashId) || t - flashAt > 180000)) { flashSeen[flashId] = t; flashId = null; }
   if (!flashId && !quiet && t - flashAt > 480000) { const r = sp.find(r => !flashSeen[r.id] || t - flashSeen[r.id] > 3600000); if (r) { flashId = r.id; flashAt = t; } }
   const on = flashId && !quiet; if (!on) { el.hidden = true; return; }
   const r = RIDE[flashId], h = `<button type="button" class="fl" data-act="ride" data-id="${r.id}"><small>Spontan mitnehmen?</small><strong>${esc(r.name)}</strong><span>${mm(travelTo(r).walk.t)} zu Fuß, ${stat(r).w ? `${stat(r).w} Min warten` : "keine Wartezeit"}</span></button><button type="button" class="ico" data-act="noflash" aria-label="Hinweis schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
   if (el._h !== h) { el._h = h; el.innerHTML = h; } el.hidden = false;
 }
+/* Hinweise auf Reservierungen, die sich mit der eingeplanten Show nicht vertragen */
+function clashes() {
+  const s = nextShow(); if (!s) return [];
+  return vlAll().filter(f => clash(f, s.show, s)).map(f => `VirtualLine ${esc(f.show.name)} (${f.t} bis ${f.bt} Uhr) und ${esc(s.show.name)} (${s.t} Uhr) lassen sich kaum verbinden.`);
+}
 function vNow() {
   if (S.brk) return vBreak();
-  const rk = ranking(), n = now().m, op = isOpen(), sh = op ? nextShow() : null, all = P.rides.filter(r => S.wish[r.id]), dn = all.filter(r => S.done[r.id]).length;
-  let h = "", route = null, to = null; const seen = op && askSeen();
+  const rk = ranking(), n = now().m, op = isOpen(), sh = op ? nextFix() : null, vl = sh?.kind === "vl", all = P.rides.filter(r => S.wish[r.id]), dn = all.filter(r => S.done[r.id]).length;
+  let h = "", route = null, to = null; const seen = op && askSeen(), old = op && askVl();
+  if (old) h += `<div class="ask"><strong>${esc(RIDE[old.id].name)}: Eure VirtualLine bis ${old.b} Uhr ist vorbei. Seid ihr gefahren?</strong><div class="btns"><button type="button" class="btn" data-act="done" data-id="${old.id}">Ja, abhaken</button><button type="button" class="btn" data-act="vldel" data-id="${old.id}">Nein</button></div></div>`;
   if (seen) h += `<div class="ask"><strong>Habt ihr „${esc(P.shows[seen.id].name)}“ um ${seen.t} gesehen?</strong><div class="btns"><button type="button" class="btn" data-act="seen" data-id="${seen.id}">Ja, abhaken</button><button type="button" class="btn" data-act="unseen" data-id="${seen.id}">Nein, später</button></div></div>`;
-  if (sh) {
+  const bad = clashes()[0]; if (op && bad) h += `<div class="alert"><strong>Das wird zeitlich eng</strong><br>${bad}</div>`;
+  const asks = h, go = rk.filter(x => !x.off), top = go[0], vlGo = vl && (n >= due(sh) || !top || top.late); // jetzt zur Reservierung
+  if (vl && !vlGo) h += `<p class="muted" style="margin-bottom:10px">VirtualLine: ${esc(sh.show.name)}, ${sh.t} bis ${sh.bt} Uhr. Gegen ${hm(due(sh))} losgehen.</p>`;
+  else if (sh && !vl) {
     const t = trip(sh), leave = sh.m - SHOW_BUFFER - t.t;
     if (leave - n < 15) { h += `<div class="alert"><strong>${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${esc(sh.show.name)}</strong><br>${sh.t} Uhr, ${esc(sh.show.ort)}. ${viaTxt(t)}<br><button type="button" class="btn" data-act="show" data-id="${sh.id}">Weg zeigen</button> ${skipBtn(sh)}</div>`; }
     else h += `<p class="muted" style="margin-bottom:10px">Deine nächste Show: ${esc(sh.show.name)}, ${sh.t} Uhr. Spätestens ${hm(leave)} losgehen.${sh.alt ? ` Ausweichtermin: ${sh.alt}.` : ""}</p>`;
   }
-  const go = rk.filter(x => !x.off), top = go[0];
-  if (!all.length) h += `<div class="next"><h2>Stell deine Wunschliste zusammen</h2><p>Markiere unter „Attraktionen“ alles mit einem Stern, was du fahren möchtest. Hier steht dann immer, was als Nächstes am besten passt.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button></div></div>`;
+  if (vlGo) {
+    const t = trip(sh), wait = Math.round(due(sh) - n), last = sh.b - VL_BUFFER - t.t, st = stat(sh.show); route = t; to = sh.show;
+    h += `<div class="next"><p class="muted">Als Nächstes mit VirtualLine</p><h2>${esc(sh.show.name)}</h2><p class="sum"><strong>${sh.t} bis ${sh.bt} Uhr</strong>, ${esc(P.areas[sh.show.area].name)}. ${wait > 1 ? `${top ? "Vorher passt keine Fahrt von deiner Liste mehr sicher hinein. " : ""}Losgehen reicht um ${hm(due(sh))}.` : last >= n ? `Jetzt los, spätestens um ${hm(last)}.` : "Jetzt sofort los, es wird knapp."}${st.s === "down" || st.s === "closed" ? ` <span style="color:var(--warn)">Wird gerade als ${st.s === "down" ? "gestört" : "geschlossen"} gemeldet.</span>` : ""}</p>${steps(t, sh.show.name)}<div class="btns"><button type="button" class="btn main" data-act="done" data-id="${sh.id}">Erledigt</button><button type="button" class="btn" data-act="ride" data-id="${sh.id}">Details</button></div></div>`;
+  }
+  else if (!all.length) h += `<div class="next"><h2>Stell deine Wunschliste zusammen</h2><p>Markiere unter „Attraktionen“ alles mit einem Stern, was du fahren möchtest. Hier steht dann immer, was als Nächstes am besten passt.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button></div></div>`;
   else if (!top) h += `<div class="next"><h2>${dn === all.length ? "Alles geschafft!" : "Gerade ist nichts davon offen"}</h2><p>${dn === all.length ? `Du hast alle ${dn} Wünsche abgehakt.` : "Sobald eine Attraktion deiner Liste öffnet, steht sie hier."}</p></div>`;
   else if (top.late) {
     const t = trip(sh); route = t; to = sh.show;
-    h = (seen ? h.slice(0, h.indexOf("</div></div>") + 12) : "") + `<div class="next"><p class="muted">Als Nächstes</p><h2>${esc(sh.show.name)}</h2><p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt keine Fahrt von deiner Liste mehr sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns"><button type="button" class="btn" data-act="show" data-id="${sh.id}">Details</button>${skipBtn(sh)}</div></div>`;
+    h = asks + `<div class="next"><p class="muted">Als Nächstes</p><h2>${esc(sh.show.name)}</h2><p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt keine Fahrt von deiner Liste mehr sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns"><button type="button" class="btn" data-act="show" data-id="${sh.id}">Details</button>${skipBtn(sh)}</div></div>`;
   }
   else {
     route = top.tr; to = top.r;
     const tx = top.st.w != null ? `${mm(top.tr.t)} Weg und ${top.st.w} Min warten` : `${mm(top.tr.t)} Weg${op ? ", keine Live-Wartezeit" : ""}`;
     h += `<div class="next"><p class="muted">${op ? "Als Nächstes" : "Guter Start ab " + (me().kind === "start" ? "Haupteingang" : "hier")}</p><h2>${esc(top.r.name)}</h2><p class="sum">${esc(P.areas[top.r.area].name)}. ${tx}.${unfit(top.r) ? ` <span style="color:var(--warn)">${unfit(top.r)}.</span>` : ""}</p>${steps(top.tr, top.r.name, top.st.w != null ? `, dran gegen ${hm(n + top.total)}` : "")}<div class="btns"><button type="button" class="btn main" data-act="done" data-id="${top.r.id}">Erledigt</button><button type="button" class="btn" data-act="ride" data-id="${top.r.id}">Details</button></div></div>`;
   }
-  const rest = top?.late ? go : go.slice(1), off = rk.filter(x => x.off);
-  if (rest.length) h += `<h3>Danach, sortiert nach Weg und Wartezeit</h3><ul>${rest.map(x => rideRow(x.r, { check: 1, note: x.late ? "knapp vor der Show" : "" })).join("")}</ul>`;
+  const rest = top?.late || vlGo ? go : go.slice(1), off = rk.filter(x => x.off);
+  const res = vlAll().filter(f => !(vlGo && f.id === sh.id));
+  if (res.length) h += `<h3>Mit VirtualLine reserviert</h3><ul>${res.map(f => rideRow(f.show, { check: 1 })).join("")}</ul>`;
+  h += `<p style="margin-top:12px"><button type="button" class="btn" data-act="vl">VirtualLine eintragen</button></p>`;
+  if (rest.length) h += `<h3>Danach, sortiert nach Weg und Wartezeit</h3><ul>${rest.map(x => rideRow(x.r, { check: 1, note: x.late ? "knapp vor dem Termin" : "" })).join("")}</ul>`;
   if (op) {
     const near = spont().slice(0, 3);
     if (near.length) h += `<h3>Spontan: nah und kaum Wartezeit</h3><ul>${near.map(r => rideRow(r)).join("")}</ul>`;
@@ -470,15 +511,15 @@ function vLines() {
 const back = '<button type="button" class="back" data-act="back">‹ Zurück</button>';
 const hideBtn = id => `<button type="button" class="btn" data-act="hide" data-id="${id}">${S.hide[id] ? "Wieder einblenden" : "Ausblenden"}</button>`;
 function setHide(id, on) {
-  const o = { wish: S.wish[id], plan: S.plan[id] }; if (on) { S.hide[id] = 1; delete S.wish[id]; delete S.plan[id]; } else delete S.hide[id];
+  const o = { wish: S.wish[id], plan: S.plan[id], vl: S.vl[id] }; if (on) { S.hide[id] = 1; delete S.vl[id]; delete S.wish[id]; delete S.plan[id]; } else delete S.hide[id];
   save(); return () => { if (on) delete S.hide[id]; else S.hide[id] = 1; for (const k in o) if (o[k]) S[k][id] = o[k]; save(); update(); };
 }
 const nameOf = id => (RIDE[id] || P.shows[id] || FOOD[id])?.name;
 function vRide(id) {
-  const r = RIDE[id], s = stat(r), rb = routeBlock(r, r.name), w = S.wish[id], d = S.done[id];
+  const r = RIDE[id], s = stat(r), rb = routeBlock(r, r.name), w = S.wish[id], d = S.done[id], v = vlOf(id);
   const f = [ART[r.art], `${P.areas[r.area].name}`, r.min && `ab ${r.min} cm`, r.age && `ab ${r.age} Jahren`, r.max && `bis ${r.max} cm`, r.bis && `bis ${r.bis} Jahre`].filter(Boolean);
   const st = s.s === "open" ? s.w != null ? `${s.w} Min Wartezeit` : "Keine Live-Wartezeit" : s.s === "down" ? "Gerade gestört" : s.s === "closed" ? r.winter ? "Im Winter geschlossen" : "Gerade geschlossen" : "Park ist geschlossen";
-  return { h: `${back}<h2>${esc(r.name)}</h2><p class="facts">${f.map(x => `<span>${esc(x)}</span>`).join("")}</p><p><strong>${st}</strong></p>${r.note && !r.bis ? `<p class="muted">${esc(r.note)}</p>` : ""}${unfit(r) ? `<div class="alert" style="margin-top:8px">${unfit(r)}. Prüfe die Angaben in den Einstellungen oder vor Ort.</div>` : ""}<div class="btns"><button type="button" class="btn ${w ? "on" : ""}" data-act="wish" data-id="${id}">${w === 2 ? "Muss ich fahren" : w ? "Auf der Wunschliste" : "Auf die Wunschliste"}</button><button type="button" class="btn ${d ? "" : "main"}" data-act="done" data-id="${id}">${d ? "Doch nicht erledigt" : "Erledigt"}</button>${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: r };
+  return { h: `${back}<h2>${esc(r.name)}</h2><p class="facts">${f.map(x => `<span>${esc(x)}</span>`).join("")}</p><p><strong>${st}</strong></p>${v ? `<p>Mit VirtualLine reserviert: <strong>${v.a} bis ${v.b} Uhr</strong></p>` : ""}${r.note && !r.bis ? `<p class="muted">${esc(r.note)}</p>` : ""}${unfit(r) ? `<div class="alert" style="margin-top:8px">${unfit(r)}. Prüfe die Angaben in den Einstellungen oder vor Ort.</div>` : ""}<div class="btns"><button type="button" class="btn ${w ? "on" : ""}" data-act="wish" data-id="${id}">${w === 2 ? "Muss ich fahren" : w ? "Auf der Wunschliste" : "Auf die Wunschliste"}</button><button type="button" class="btn ${d ? "" : "main"}" data-act="done" data-id="${id}">${d ? "Doch nicht erledigt" : "Erledigt"}</button>${r.vl ? `<button type="button" class="btn" data-act="vl" data-id="${id}">${v ? "VirtualLine ändern" : "VirtualLine eintragen"}</button>` : ""}${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: r };
 }
 function vShow(id) { const s = P.shows[id], rb = routeBlock(s, s.ort); return { h: `${back}<h2>${esc(s.name)}</h2><p class="facts"><span>${esc(s.ort)}</span><span>${esc(P.areas[s.area].name)}</span></p>${preview()}${showCard(id, false)}<div class="btns">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: s }; }
 function vStation(id) {
@@ -494,7 +535,7 @@ function vArea(id) {
 }
 function render(fit) {
   const b = $("#body"), top = b.scrollTop, side = $(".pf")?.scrollLeft;
-  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench, wc: vWc }[view.k](view.id) : { now: vNow, rides: vRides, shows: vShows, lines: vLines }[tab]();
+  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench, wc: vWc, vls: vVls }[view.k](view.id) : { now: vNow, rides: vRides, shows: vShows, lines: vLines }[tab]();
   $("#tools").hidden = !!view || tab !== "rides";
   b.innerHTML = v.h; if (side && $(".pf")) $(".pf").scrollLeft = side; b.scrollTop = fit === undefined ? top : 0;
   document.querySelectorAll("#tabs button").forEach(x => x.dataset.tab === tab && !view ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"));
@@ -513,7 +554,7 @@ function drawStatus() {
   const p = me().kind; b += `<br><span>${gpsErr || (p === "gps" ? `GPS auf ${Math.round(gps.acc)} m genau` : p === "man" ? "Standort von Hand gesetzt" : gps ? "Nicht im Park, Start: Haupteingang" : "Start: Haupteingang, GPS aus")}</span>`;
   $("#status").innerHTML = `<strong>${a}</strong><span>${b}</span>`;
 }
-function update(fit) { $("#wc").classList.toggle("on", view?.k === "wc"); $("#pause").classList.toggle("on", !!S.brk && view?.k !== "wc"); drawStatus(); render(fit); flash(); drawMap(); }
+function update(fit) { $("#vl").classList.toggle("on", view?.k === "vls"); $("#wc").classList.toggle("on", view?.k === "wc"); $("#pause").classList.toggle("on", !!S.brk && view?.k !== "wc" && view?.k !== "vls"); drawStatus(); render(fit); flash(); drawMap(); }
 function open(v, fit = true) { routeMode = "best"; if (!view) mainTop = $("#body").scrollTop; view = v; if (snap === 0) setSheet(1); update(fit); if (v.k === "area" && fit) map.fitBounds(areaLy[v.id].getBounds().pad(.1), pad()); }
 let mainTop = 0; // Scrollstand der Hauptansicht, waehrend Details offen sind
 function fitBreak() { const x = resting() ? benches().map(b => b.ll) : places().slice(0, 5).map(p => p.f.ll); if (x.length) map.fitBounds(Lf.latLngBounds([me().ll, ...x]).pad(.15), { ...pad(), maxZoom: 18.5 }); }
@@ -541,6 +582,7 @@ function setSheet(i) { snap = i; $("#sheet").classList.toggle("zu", i === 0); qu
 /* ---------- Einstellungen und Teilen ---------- */
 const seg = (k, o) => `<div class="seg">${Object.entries(o).map(([v, l]) => `<button type="button" data-act="set" data-k="${k}" data-v="${v}" aria-pressed="${String(S.set[k]) === v}">${l}</button>`).join("")}</div>`;
 function drawSettings() {
+  $("#dlg-t").textContent = "Einstellungen";
   const hid = Object.keys(S.hide).filter(nameOf).sort((a, b) => nameOf(a).localeCompare(nameOf(b), "de"));
   $("#dlg-body").innerHTML = `
   <fieldset><legend>Standort</legend><div class="btns" style="margin-top:0"><button type="button" class="btn" data-act="gps2">GPS verwenden</button><button type="button" class="btn" data-act="pick">Auf der Karte setzen</button></div></fieldset>
@@ -551,35 +593,54 @@ function drawSettings() {
   <fieldset><legend><label for="kid">Größe der kleinsten Person in cm (optional)</label></legend><input id="kid" type="number" inputmode="numeric" min="60" max="210" value="${S.set.kid || ""}" placeholder="z. B. 118"></fieldset>
   <label class="sw"><span>Hotelgast<small>Mit Station „Hotels“ und früherem Einlass</small></span><input type="checkbox" data-set="hotel" ${S.set.hotel ? "checked" : ""}></label>
   <fieldset><legend>Darstellung</legend>${seg("theme", { auto: "Automatisch", light: "Hell", dark: "Dunkel" })}</fieldset>
-  <fieldset><legend>Stand teilen</legend><p class="muted" style="margin-bottom:8px">Bringt andere Handys auf deinen Stand: Wünsche, Besuchtes, Shows und Ausgeblendetes. Der Stand dort wird ersetzt.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><div class="imp"><input id="imp" type="text" placeholder="Link von anderen" aria-label="Link mit Stand einfügen" autocomplete="off">${navigator.clipboard?.readText ? `<button type="button" class="btn" data-act="paste">Einfügen</button>` : ""}</div></fieldset>
+  <fieldset><legend>Stand teilen</legend><p class="muted" style="margin-bottom:8px">Bringt andere Handys auf deinen Stand: Wünsche, Besuchtes, Shows, VirtualLine und Ausgeblendetes. Der Stand dort wird ersetzt.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><div class="imp"><input id="imp" type="text" placeholder="Link von anderen" aria-label="Link mit Stand einfügen" autocomplete="off">${navigator.clipboard?.readText ? `<button type="button" class="btn" data-act="paste">Einfügen</button>` : ""}</div></fieldset>
   <label class="sw"><span>Testmodus<small>Zum Ausprobieren zu Hause, mit ausgedachten Wartezeiten</small></span><input type="checkbox" data-set="demo" ${S.set.demo ? "checked" : ""}></label>
   <fieldset><legend>Ausgeblendet</legend>${hid.length ? `<ul class="hid">${hid.map(k => `<li><span>${esc(nameOf(k))}</span><button type="button" class="btn" data-act="unhide" data-id="${k}" aria-label="${esc(nameOf(k))} einblenden">Einblenden</button></li>`).join("")}</ul>${hid.length > 1 ? `<div class="btns"><button type="button" class="btn" data-act="unhide">Alle ${hid.length} wieder einblenden</button></div>` : ""}` : `<p class="muted">Nichts. Attraktionen, Shows und Lokale blendest du in ihren Details aus.</p>`}</fieldset>
   <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
 }
-/* Ganzer Stand als Link: w Wuensche (! = Muss), s Shows mit Zeiten, d besucht (mit Uhrzeit), h ausgeblendet, t Zeitpunkt.
+/* Reservierung eintragen, aendern oder entfernen */
+function drawVl(id) {
+  $("#dlg-t").textContent = "VirtualLine"; const v = S.vl[id]?.d === now().d ? S.vl[id] : null;
+  $("#dlg-body").innerHTML = `<p class="muted" style="margin-top:14px">Reserviert wird in der offiziellen Europa-Park-App. Trage hier den Zeitraum ein, den sie dir zuteilt.</p>
+  <fieldset><legend><label for="vlr">Attraktion</label></legend><select id="vlr">${P.rides.filter(r => r.vl).sort((a, b) => a.name.localeCompare(b.name, "de")).map(r => `<option value="${r.id}" ${r.id === id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select></fieldset>
+  <fieldset><legend>Zeitraum</legend><div class="two"><label>von <input id="vla" type="time" value="${v?.a || ""}"></label><label>bis <input id="vlb" type="time" value="${v?.b || ""}"></label></div></fieldset>
+  <p id="vle" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="vlsave" data-id="${v ? id : ""}">Speichern</button>${v ? `<button type="button" class="btn" data-act="vldel" data-id="${id}">Reservierung entfernen</button>` : ""}</div>`;
+}
+function saveVl(old) {
+  const id = $("#vlr").value, a = $("#vla").value.slice(0, 5), b = $("#vlb").value.slice(0, 5), r = RIDE[id];
+  const err = !a || !b ? "Trage beide Uhrzeiten ein." : mins(b) <= mins(a) ? "„Bis“ muss nach „von“ liegen." : mins(b) < now().m ? "Dieser Zeitraum ist schon vorbei." : "";
+  if (err) { $("#vle").textContent = err; $("#vle").hidden = false; return; }
+  if (old && old !== id) delete S.vl[old]; // beim Aendern andere Attraktion gewaehlt
+  S.vl[id] = { d: now().d, a, b }; S.wish[id] ||= 1; delete S.hide[id]; delete S.done[id]; save(); $("#dlg").close(); moved();
+  toast(clash(vlFix(id), ...(s => s ? [s.show, s] : [r, { m: 1e4, e: 0 }])(nextShow())) ? "Eingetragen. Achtung, das passt kaum zu deiner Show." : `${r.name}: ${a} bis ${b} Uhr eingetragen.`);
+}
+/* Ganzer Stand als Link: w Wuensche (! = Muss), s Shows mit Zeiten, d besucht (mit Uhrzeit), h ausgeblendet, v VirtualLine, t Zeitpunkt.
    Fahrten stehen mit ihrer Parkplan-Nummer drin, Shows und Lokale mit den ersten 8 Zeichen ihrer ID. */
 const code = id => RIDE[id]?.nr ?? id.slice(0, 8);
 const byCode = Object.fromEntries([...P.rides.map(r => r.id), ...Object.keys(P.shows), ...P.food.map(f => f.id)].map(id => [code(id), id]));
 const shareHash = () => "#w=" + Object.entries(S.wish).filter(([k]) => RIDE[k]).map(([k, w]) => code(k) + (w === 2 ? "!" : "")).join(",")
   + "&s=" + Object.entries(S.plan).map(([k, t]) => code(k) + "@" + t.join("_")).join(",")
   + "&d=" + Object.entries(S.done).filter(([k]) => RIDE[k]).map(([k, t]) => code(k) + "@" + t).join(",")
-  + "&h=" + Object.keys(S.hide).filter(nameOf).map(code).join(",") + "&t=" + Math.floor(Date.now() / 60000).toString(36);
+  + "&h=" + Object.keys(S.hide).filter(nameOf).map(code).join(",") + "&v=" + vlAll().map(f => code(f.id) + "@" + f.t + "_" + f.bt).join(",") + "&t=" + Math.floor(Date.now() / 60000).toString(36);
 const shareUrl = () => location.href.split("#")[0] + shareHash();
 function importHash(txt) {
   const m = /#(w=\S*)/.exec(txt); if (!m) return false;
   const q = {}; for (const x of m[1].split("&")) { const i = x.indexOf("="); try { q[x.slice(0, i)] = decodeURIComponent(x.slice(i + 1)); } catch { return false; } }
-  const list = k => (q[k] || "").split(",").filter(Boolean), n = { wish: {}, plan: {}, done: {}, hide: {} };
+  const list = k => (q[k] || "").split(",").filter(Boolean), n = { wish: {}, plan: {}, done: {}, hide: {}, vl: {} };
   for (const c of list("w")) { const id = byCode[c.replace("!", "")]; if (RIDE[id]) n.wish[id] = c.endsWith("!") ? 2 : 1; }
   for (const c of list("s")) { const [k, t] = c.split("@"), id = byCode[k]; if (P.shows[id] && /^\d\d:\d\d(_\d\d:\d\d)*$/.test(t)) n.plan[id] = t.split("_"); }
   for (const c of list("d")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id]) n.done[id] = /^\d\d:\d\d$/.test(t) ? t : "00:00"; }
   for (const c of list("h")) if (byCode[c]) n.hide[byCode[c]] = 1;
+  const at = /^[0-9a-z]{5,6}$/.test(q.t) ? parseInt(q.t, 36) * 60000 : 0;
+  for (const c of list("v")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id] && /^\d\d:\d\d_\d\d:\d\d$/.test(t)) n.vl[id] = { d: at ? berlin(at).d : real().d, a: t.slice(0, 5), b: t.slice(6) }; }
+  if (q.v == null) n.vl = S.vl;
   if (q.d == null) { n.done = S.done; n.hide = Object.fromEntries(Object.entries(S.hide).filter(([k]) => !n.wish[k] && !n.plan[k])); } // aelterer Link ohne besucht/ausgeblendet
-  const c = o => Object.keys(o).length; if (!c(n.wish) && !c(n.plan) && !(q.d && c(n.done)) && !(q.h && c(n.hide))) return false;
-  const at = /^[0-9a-z]{5,6}$/.test(q.t) ? parseInt(q.t, 36) * 60000 : 0, b = at ? berlin(at) : null, when = b ? ` von ${b.d === real().d ? "" : `${b.d.slice(8)}.${b.d.slice(5, 7)}., `}${hm(b.m)} Uhr` : "";
+  const c = o => Object.keys(o).length; if (!c(n.wish) && !c(n.plan) && !(q.d && c(n.done)) && !(q.h && c(n.hide)) && !(q.v && c(n.vl))) return false;
+  const b = at ? berlin(at) : null, when = b ? ` von ${b.d === real().d ? "" : `${b.d.slice(8)}.${b.d.slice(5, 7)}., `}${hm(b.m)} Uhr` : "";
   $("#toast").replaceChildren();
   const one = (x, a, z) => `${x} ${x === 1 ? a : z}`;
-  toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet.`, "Übernehmen", () => {
-    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide }; Object.assign(S, n); save(); update();
+  toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet${c(n.vl) ? `, ${c(n.vl)} VirtualLine` : ""}.`, "Übernehmen", () => {
+    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl }; Object.assign(S, n); save(); update();
     toast("Stand übernommen.", "Rückgängig", () => { Object.assign(S, o); save(); update(); });
   }, 120000);
   return true;
@@ -597,11 +658,11 @@ document.addEventListener("click", e => {
   if (tb) { tab = tb; view = null; if (S.brk) { S.last = S.brk; S.brk = null; save(); moved(); } if (snap === 0) setSheet(1); return update(false); }
   if (act === "wish") { const w = S.wish[id]; delete S.hide[id]; if (!w) S.wish[id] = 1; else if (w === 1) S.wish[id] = 2; else delete S.wish[id]; save(); update(); }
   else if (act === "done") {
-    const o = S.done[id], w = S.wish[id]; if (o) delete S.done[id]; else { S.done[id] = hm(now().m); S.wish[id] ||= 1; }
-    save(); if (view && !o) { view = null; tab = "now"; } update(o ? undefined : false);
-    if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; if (!w) delete S.wish[id]; save(); update(); });
+    const o = S.done[id], w = S.wish[id], v = S.vl[id]; if (o) delete S.done[id]; else { delete S.vl[id]; S.done[id] = hm(now().m); S.wish[id] ||= 1; }
+    save(); if (view && view.k !== "vls" && !o) { view = null; tab = "now"; } update(o ? undefined : false);
+    if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; if (v) S.vl[id] = v; if (!w) delete S.wish[id]; save(); update(); });
   }
-  else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench" || act === "wc") open({ k: act, id });
+  else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench" || act === "wc" || act === "vls") open({ k: act, id });
   else if (act === "back") { view = null; routeMode = "best"; update(false); $("#body").scrollTop = mainTop; }
   else if (act === "mode") { routeMode = b.dataset.m; render(true); }
   else if (act === "plan") { const t = b.dataset.t, x = S.plan[id] || [], n = x.includes(t) ? x.filter(y => y !== t) : [...x, t].sort(); if (n.length) S.plan[id] = n; else delete S.plan[id]; delete S.hide[id]; save(); update(); }
@@ -620,6 +681,9 @@ document.addEventListener("click", e => {
     toast(on ? `„${nameOf(id)}“ ist ausgeblendet.` : "Wieder eingeblendet.", "Rückgängig", undo);
   }
   else if (act === "unhide") { if (id) delete S.hide[id]; else S.hide = {}; save(); drawSettings(); update(); }
+  else if (act === "vl") { drawVl(id); $("#dlg").showModal(); }
+  else if (act === "vlsave") saveVl(id);
+  else if (act === "vldel") { const o = S.vl[id]; delete S.vl[id]; save(); $("#dlg").close(); moved(); toast("Reservierung entfernt.", "Rückgängig", () => { S.vl[id] = o; save(); moved(); }); }
   else if (act === "showall") { showAll = !showAll; update(); }
   else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
   else if (act === "more") { expanded.add(id); render(); }
@@ -634,7 +698,7 @@ document.addEventListener("click", e => {
   else if (act === "send") navigator.share({ title: "Parkbegleiter", text: "Unser Stand im Europa-Park", url: shareUrl() }).catch(e => { if (e.name !== "AbortError") toast("Teilen klappt hier nicht. Nutze „Link kopieren“."); });
   else if (act === "paste") navigator.clipboard.readText().then(x => { if (importHash(x)) $("#dlg").close(); else { $("#imp").value = ""; $("#imp").placeholder = "Kein Link kopiert"; } }, () => $("#imp").focus());
   else if (act === "share") { const u = shareUrl(); navigator.clipboard?.writeText(u).then(() => { b.textContent = "Kopiert"; }, () => { $("#imp").value = u; $("#imp").select(); }) ?? ($("#imp").value = u); }
-  else if (act === "newday") { const o = { done: S.done, plan: S.plan }; S.done = {}; S.plan = {}; S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Die Wunschliste bleibt.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
+  else if (act === "newday") { const o = { done: S.done, plan: S.plan, vl: S.vl }; S.done = {}; S.plan = {}; S.vl = {}; S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Die Wunschliste bleibt.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
 });
 $("#q").addEventListener("input", e => { query = e.target.value; render(false); });
 $("#q").addEventListener("focus", () => { if (!wide()) setSheet(2); });
