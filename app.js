@@ -1,0 +1,585 @@
+"use strict";
+/* Parkbegleiter: Karte, Wegsuche, Live-Daten und Vorschlaege. Daten: data.js (window.PARK) */
+const P = window.PARK, $ = s => document.querySelector(s);
+const API = "https://api.themeparks.wiki/v1/entity/639738d3-9574-4f60-ab5b-4c392901320b/";
+const NEAR_MIN = 5;          // bis zu so vielen Gehminuten gilt eine Attraktion als fusslaeufig
+const RIDE_MIN = 6;          // angenommene Dauer einer Fahrt inkl. Ein- und Ausstieg
+const NO_LIVE_WAIT = 5;      // angenommene Wartezeit, wenn es keine Live-Daten gibt
+const SHOW_BUFFER = 8;       // so viele Minuten vor Showbeginn am Ort sein
+const PACE = { slow: .9, normal: 1.15, fast: 1.4 }; // Meter pro Sekunde
+const ART = { A: "Achterbahn", I: "Themenfahrt", W: "Wasserfahrt", F: "Fahrgeschäft", K: "Kinder & Spielen", X: "Winter-Extra" };
+const RIDE = Object.fromEntries(P.rides.map(r => [r.id, r]));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* ---------- Zustand ---------- */
+const DEF = { wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } };
+const S = { ...DEF, ...load("pb-state", {}) }; S.set = { ...DEF.set, ...S.set };
+if (!S.v) { S.set.prefer = S.set.prefer === "fast" ? "fast" : "train"; S.v = 2; } // neue Stufe "So oft es geht" ist Standard
+for (const k in S.plan) if (!Array.isArray(S.plan[k])) S.plan[k] = [S.plan[k]]; // aelterer Stand: eine Uhrzeit je Show
+const save = () => store("pb-state", S);
+let live = load("pb-live", null), sched = load("pb-sched", null), netOk = true;
+let tab = "now", view = null, filter = "all", query = "", sort = "near", gps = null, gpsErr = "", pick = false, routeMode = "best";
+
+/* ---------- Zeit (immer Ortszeit des Parks) ---------- */
+const t0 = Date.now();
+const fmtP = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin", dateStyle: "short", timeStyle: "short" });
+const real = () => { const [d, t] = fmtP.format(Date.now()).split(" "); return { d, m: mins(t) }; };
+const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+const hm = m => { m = Math.round(m); return String(Math.floor(m / 60) % 24).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
+const now = () => S.set.demo ? { d: real().d, m: 13 * 60 + (Date.now() - t0) / 60000 } : real();
+const berlin = iso => { const [d, t] = fmtP.format(new Date(iso)).split(" "); return { d, m: mins(t) }; };
+function hours(day = now().d) {
+  if (S.set.demo) return { o: 660, c: 1140 };
+  const x = (sched?.schedule || []).filter(s => s.date === day), n = x.find(s => s.type === "OPERATING"), h = x.find(s => s.type === "EXTRA_HOURS");
+  if (!n) return null;
+  return { o: Math.min(berlin(n.openingTime).m, S.set.hotel && h ? berlin(h.openingTime).m : 1e9), c: berlin(n.closingTime).m };
+}
+const isOpen = () => { const h = hours(), m = now().m; return h ? m >= h.o && m < h.c : m >= 660 && m < 1140; };
+
+/* ---------- Live-Daten ---------- */
+let L = {};
+const index = () => { L = Object.fromEntries((live?.data || []).map(x => [x.id, x])); };
+index();
+const age = () => live ? (Date.now() - live.at) / 60000 : Infinity;
+async function getJson(path) {
+  const r = await fetch(API + path, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+async function refresh() {
+  try {
+    const j = await getJson("live"), old = L;
+    live = { at: Date.now(), data: j.liveData.map(x => ({ id: x.id, s: x.status, w: x.queue?.STANDBY?.waitTime ?? null, u: x.lastUpdated, t: (x.showtimes || []).map(t => [t.startTime, t.endTime]) })) };
+    netOk = true; index(); store("pb-live", live);
+    if (!S.set.demo && isOpen()) for (const r of P.rides) if (S.wish[r.id] && !S.done[r.id] && old[r.id] && L[r.id] && old[r.id].s !== L[r.id].s) {
+      if (L[r.id].s === "OPERATING") toast(`${r.name} ist wieder offen.`); else if (old[r.id].s === "OPERATING") toast(`${r.name} ist gerade zu.`);
+    }
+    for (const k in S.plan) if (timesToday() && S.plan[k].some(p => !timesOf(k).some(t => t.t === p))) toast(`Showzeit geändert: ${P.shows[k]?.name}. Bitte neu wählen.`);
+  } catch { netOk = false; }
+  if (!sched || sched.day !== real().d) try { sched = { ...(await getJson("schedule")), day: real().d }; store("pb-sched", sched); } catch { /* Standardzeiten */ }
+  update();
+}
+/* Zustand einer Attraktion: s = open | down | closed | plan (Park zu), w = Wartezeit oder null */
+function stat(r) {
+  const l = L[r.id];
+  if (S.set.demo) { if (r.winter) return { s: "closed", w: null }; const n = parseInt(r.id.slice(0, 4), 16); return n % 17 === 0 ? { s: "down", w: null } : { s: "open", w: l ? (r.art === "A" ? 15 + n % 50 : n % 25) : null }; }
+  if (r.winter && l?.s !== "OPERATING") return { s: "closed", w: null };
+  if (!isOpen()) return { s: "plan", w: null };
+  if (!l || berlin(live.at).d !== now().d) return { s: "open", w: null };
+  if (l.s === "OPERATING") return { s: "open", w: l.w };
+  return { s: l.s === "DOWN" ? "down" : "closed", w: null };
+}
+const timesToday = () => !S.set.demo && (live?.data || []).some(x => P.shows[x.id] && x.t.some(t => berlin(t[0]).d === now().d));
+function timesOf(id) {
+  if (timesToday()) return (L[id]?.t || []).map(t => ({ a: berlin(t[0]), b: berlin(t[1] || t[0]) })).filter(x => x.a.d === now().d).map(x => ({ t: hm(x.a.m), m: x.a.m, e: x.b.m })).sort((a, b) => a.m - b.m);
+  return (P.vorschau.zeiten[id] || []).map(([a, b]) => ({ t: a, m: mins(a), e: mins(b) }));
+}
+const showIds = () => Object.keys(P.shows).filter(id => timesOf(id).length);
+
+/* ---------- Wegsuche ---------- */
+const N = P.graph.n.length, adj = Array.from({ length: N }, () => []);
+for (const [a, b, d] of P.graph.e) { adj[a].push(b, d); adj[b].push(a, d); }
+function dijkstra(src) {
+  const D = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), h = [[0, src]]; D[src] = 0;
+  const up = i => { while (i) { const p = (i - 1) >> 1; if (h[p][0] <= h[i][0]) break; [h[p], h[i]] = [h[i], h[p]]; i = p; } };
+  const down = () => { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= h.length) break; if (c + 1 < h.length && h[c + 1][0] < h[c][0]) c++; if (h[i][0] <= h[c][0]) break; [h[c], h[i]] = [h[i], h[c]]; i = c; } };
+  while (h.length) {
+    const [d, u] = h[0], x = h.pop(); if (h.length) { h[0] = x; down(); }
+    if (d > D[u]) continue;
+    const e = adj[u]; for (let i = 0; i < e.length; i += 2) { const v = e[i], n = d + e[i + 1]; if (n < D[v]) { D[v] = n; prev[v] = u; h.push([n, v]); up(h.length - 1); } }
+  }
+  return { D, prev };
+}
+const cache = new Map();
+const from = n => { if (!cache.has(n)) { if (cache.size > 160) cache.clear(); cache.set(n, dijkstra(n)); } return cache.get(n); };
+const dist = (a, b) => { const dy = (a[0] - b[0]) * 111195, dx = (a[1] - b[1]) * 74010; return Math.hypot(dx, dy); };
+function nearest(ll) { let b = 1e9, n = 0; for (let i = 0; i < N; i++) { const d = dist(ll, P.graph.n[i]); if (d < b) { b = d; n = i; } } return { node: n, off: b }; }
+function me() {
+  if (gps && gps.in) return { ...gps, kind: "gps" };
+  if (S.man) return { ...S.man, kind: "man" };
+  return { ll: P.start.ll, node: P.start.node, off: 0, kind: "start" };
+}
+const walkM = (a, b) => from(a.node).D[b.node] + (a.off || 0) + (b.off || 0);
+const walkMin = m => m / (S.brk ? PACE.slow : PACE[S.set.pace]) / 60; // in der Pause gemuetlich rechnen
+function stWait(s) {
+  const l = L[s.api], ln = P.lines[s.line];
+  if (S.set.demo || !isOpen() || !l || berlin(live.at).d !== now().d) return { w: ln.wait, live: false };
+  if (l.s !== "OPERATING") return { closed: true };
+  return l.w == null ? { w: ln.wait, live: false } : { w: Math.max(2, l.w), live: true };
+}
+const stopsOf = ln => ln.order.map(i => P.stations[i]).filter(s => !s.hotel || S.set.hotel);
+/* Wie stark Laufen gegenueber Bahnfahren zaehlt (k) und wie viel laenger die Bahn dauern darf (cap, Minuten) */
+const PREFER = { fast: { k: 1, cap: 0 }, less: { k: 1.8, cap: 8 }, train: { k: 4, cap: 20 } };
+/* Verbindungen: best = Vorschlag, quick = schnellste, walk = zu Fuss, trains = sinnvolle Bahnen (Vorschlag, wenigster Fussweg, schnellste) */
+function travel(a, b) {
+  const wm = walkM(a, b), walk = { mode: "walk", m: wm, t: walkMin(wm) }, { k, cap } = PREFER[S.set.prefer], all = [];
+  for (const ln of Object.values(P.lines)) if (S.set[ln.id]) for (const x of stopsOf(ln)) {
+    const w = stWait(x); if (w.closed) continue;
+    const m1 = walkM(a, x); if (m1 > wm) continue;
+    for (const y of stopsOf(ln)) {
+      if (x === y || stWait(y).closed) continue;
+      const m2 = walkM(y, b), f = (ln.frac[ln.order.indexOf(y.id)] - ln.frac[ln.order.indexOf(x.id)] + 1) % 1, ride = f * ln.loop;
+      const t = walkMin(m1 + m2) + w.w + ride, c = walkMin(m1 + m2) * k + w.w + ride;
+      if (m1 + m2 < wm - 120 && t < walk.t + 20) all.push({ mode: "train", ln, x, y, m1, m2, wait: w.w, waitLive: w.live, ride, t, c, m: m1 + m2 });
+    }
+  }
+  const min = f => all.reduce((p, q) => !p || q[f] < p[f] ? q : p, null), top = min("c");
+  const use = top && walk.t > NEAR_MIN && top.c < walk.t * k && top.t < walk.t + cap;
+  const trains = [...new Set([top, min("m"), min("t")])].filter(Boolean);
+  return { best: use ? top : walk, quick: trains.reduce((p, q) => q.t < p.t ? q : p, walk), walk, trains };
+}
+/* Weg zu einer Show: der bevorzugte, solange er rechtzeitig ankommt, sonst der schnellste */
+const trip = sh => { const t = travel(me(), sh.show); return t.best.t <= sh.m - SHOW_BUFFER - now().m ? t.best : t.quick; };
+let TR = {};
+const travelTo = r => TR[r.id] || (TR[r.id] = travel(me(), r));
+const reach = o => o.mode === "train" ? o.ln.id : o.t <= NEAR_MIN ? "near" : "far";
+const mm = t => Math.max(1, Math.round(t)) + " Min";
+const viaTxt = o => o.mode === "train" ? `<span class="via" style="--v:var(--${o.ln.id})">${o.ln.name}</span> ab ${esc(o.x.name)}, ${mm(o.t)}` : `${mm(o.t)} zu Fuß`;
+
+/* ---------- Vorschlaege ---------- */
+/* Passt die Attraktion fuer alle Kinder (Alter von/bis) und die kleinste Person? */
+const ages = () => { const a = S.set.ageA || S.set.ageB, b = S.set.ageB || S.set.ageA; return a ? [Math.min(a, b), Math.max(a, b)] : null; };
+function unfit(r) {
+  const g = ages(), k = S.set.kid;
+  if (g && ((r.age && g[0] < r.age) || (r.bis && g[1] > r.bis))) return "Alter passt nicht";
+  return k && ((r.min && k < r.min) || (r.max && k > r.max)) ? "Größe passt nicht" : "";
+}
+let showAll = false;
+const hidden = r => !showAll && !S.wish[r.id] && !S.done[r.id] && !!unfit(r);
+const rideWait = r => stat(r).w ?? NO_LIVE_WAIT;
+/* Naechste geplante Show. Bei mehreren Wunschzeiten zaehlt die frueheste, die noch zu schaffen ist; alt = Ausweichzeit */
+function nextShow() {
+  const m = now().m; let b = null;
+  for (const id in S.plan) {
+    const s = P.shows[id]; if (!s) continue;
+    const x = timesOf(id).filter(t => S.plan[id].includes(t.t) && t.m > m); if (!x.length) continue;
+    const w = travelTo({ ...s, id }).quick.t; let i = x.findIndex(t => m + w <= t.m + 2); if (i < 0) i = 0;
+    if (!b || x[i].m < b.m) b = { ...x[i], id, show: s, alt: x[i + 1]?.t };
+  }
+  return b;
+}
+/* Wunschzeit ist vorbei, spaetere sind noch markiert: nachfragen, ob die Show schon gesehen wurde */
+function askSeen() {
+  const m = now().m;
+  for (const id in S.plan) { const x = timesOf(id).filter(t => S.plan[id].includes(t.t)), p = x.filter(t => t.m + 5 <= m).at(-1); if (p && P.shows[id] && x.some(t => t.m > m)) return { id, t: p.t }; }
+  return null;
+}
+const spont = () => !isOpen() ? [] : P.rides.filter(r => !S.wish[r.id] && !S.done[r.id] && !unfit(r) && stat(r).s === "open" && stat(r).w != null && stat(r).w <= 10 && travelTo(r).walk.t <= NEAR_MIN).sort((a, b) => stat(a).w + travelTo(a).walk.t - stat(b).w - travelTo(b).walk.t);
+
+/* ---------- Pause ---------- */
+const FOOD = Object.fromEntries(P.food.map(f => [f.id, f]));
+function fstat(f) {
+  if (S.set.demo) return parseInt(f.id.slice(0, 4), 16) % 6 ? "open" : "closed";
+  if (!isOpen()) return "plan";
+  const l = L[f.id]; if (!l || berlin(live.at).d !== now().d) return "unknown";
+  return l.s === "OPERATING" ? "open" : "closed";
+}
+function places() {
+  const b = S.brk, a = me(), o = { open: 0, plan: 0, unknown: 1 };
+  return P.food.filter(f => fstat(f) !== "closed" && (!b.warm || f.drin) && (b.mode === "eat" ? f.art === "R" || (!b.warm && f.art === "S") : f.art !== "S"))
+    .map(f => ({ f, s: fstat(f), m: walkM(a, f) })).sort((x, y) => o[x.s] - o[y.s] || x.m - y.m).slice(0, 8);
+}
+const nearBench = () => { const a = me(); let b = null; for (const x of P.bank) { const m = walkM(a, x); if (!b || m < b.m) b = { ...x, m, t0: 1 }; } return b; };
+function ranking() {
+  const n = now().m, sh = isOpen() ? nextShow() : null, close = isOpen() ? hours()?.c : null;
+  return P.rides.filter(r => S.wish[r.id] && !S.done[r.id]).map(r => {
+    const st = stat(r), tr = travelTo(r).best, wait = rideWait(r), total = tr.t + wait;
+    let late = false; if (sh) late = n + total + RIDE_MIN + travel(r, sh.show).quick.t > sh.m - SHOW_BUFFER;
+    const after = close && n + travelTo(r).quick.t > close;
+    return { r, st, tr, wait, total, late, off: st.s === "down" || st.s === "closed" || after, score: total - (S.wish[r.id] === 2 ? 15 : 0) + (late ? 500 : 0) };
+  }).sort((a, b) => a.off - b.off || a.score - b.score);
+}
+
+/* ---------- Karte ---------- */
+const parkB = L_bounds(P.base.park);
+function L_bounds(x) { return window.L.latLngBounds(x.flat(2)); }
+const Lf = window.L;
+const map = Lf.map("map", { zoomControl: false, attributionControl: false, zoomSnap: .25, minZoom: 14, maxZoom: 20, maxBounds: parkB.pad(2.5), renderer: Lf.svg({ padding: .6 }), bounceAtZoomLimits: false });
+map.setView(parkB.getCenter(), 16, { animate: false });
+const poly = (x, c) => Lf.polygon(x, { className: c, stroke: false, interactive: false, smoothFactor: .6 }).addTo(map);
+const line = (x, c, w, o = {}) => Lf.polyline(x, { className: c, weight: w, interactive: false, smoothFactor: .6, ...o }).addTo(map);
+poly(P.base.green, "l-green"); poly(P.base.park, "l-park").setStyle({ fillOpacity: .75 }); poly(P.base.green, "l-green"); poly(P.base.water, "l-water");
+const roads = line(P.base.road, "l-road", 5);
+const areaLy = {};
+for (const [k, a] of Object.entries(P.areas)) {
+  const g = Lf.polygon(a.poly, { className: "l-area", weight: 1.2 }).addTo(map);
+  g.getElement()?.style.setProperty("--h", a.hue); g.on("click", e => { if (!pick) { Lf.DomEvent.stop(e); open({ k: "area", id: k }); } });
+  areaLy[k] = g;
+}
+poly(P.base.plaza, "l-plaza"); const paths = line(P.base.path, "l-path", 3); poly(P.base.build, "l-build"); const tracks = line(P.base.coaster, "l-coaster", 1.6);
+const rails = Object.values(P.lines).map(l => line(l.track, "l-" + l.id, 3.5));
+const areaLb = Lf.layerGroup(Object.values(P.areas).map(a => Lf.marker(a.c, { interactive: false, keyboard: false, icon: Lf.divIcon({ className: "", iconSize: null, html: `<div class="al" style="--h:${a.hue}">${esc(a.name)}</div>` }) })));
+const wcLy = Lf.layerGroup(P.wc.map(w => Lf.marker(w.ll, { interactive: false, keyboard: false, icon: Lf.divIcon({ className: "", iconSize: null, html: '<div class="wc"><i>WC</i></div>' }) })));
+const foodMk = {}, rideMk = {}, stMk = {}, venue = {};
+const mk = (ll, title, fn, z = 0) => { const m = Lf.marker(ll, { icon: Lf.divIcon({ className: "", iconSize: null, html: "" }), title, alt: title, zIndexOffset: z }).addTo(map); m.on("click", () => pick ? setPoint(ll) : fn()); m._h = ""; return m; };
+const setMk = (m, h, z) => { if (m._h !== h) { m._h = h; m.setIcon(Lf.divIcon({ className: "", iconSize: null, html: h })); } if (z != null) m.setZIndexOffset(z); };
+for (const s of Object.values(P.stations)) stMk[s.id] = mk(s.ll, `${P.lines[s.line].name}, Station ${s.name}`, () => open({ k: "station", id: s.id }), 200);
+for (const r of P.rides) rideMk[r.id] = mk(r.ll, r.name, () => open({ k: "ride", id: r.id }));
+const accC = Lf.circle(P.start.ll, { radius: 0, className: "l-acc", weight: 1, interactive: false }).addTo(map);
+const meMk = Lf.marker(P.start.ll, { interactive: false, keyboard: false, zIndexOffset: 5000, icon: Lf.divIcon({ className: "", iconSize: null, html: '<div class="me"></div>' }) }).addTo(map);
+const routeLy = Lf.layerGroup().addTo(map);
+const wide = () => innerWidth >= 800;
+const pad = () => wide() ? { paddingTopLeft: [420, 70], paddingBottomRight: [70, 20] } : { paddingTopLeft: [14, 74], paddingBottomRight: [64, Math.min(sheetH(), innerHeight * .55) + 130] };
+const fitPark = () => map.fitBounds(Lf.latLngBounds(P.rides.map(r => r.ll)).pad(.03), pad());
+function centerOn(ll) { map.flyTo(ll, Math.max(map.getZoom(), 17.75), { animate: false }); map.panBy(wide() ? [-200, 0] : [0, Math.min(sheetH(), innerHeight * .55) / 2], { animate: false }); }
+
+/* Ziel: Ende der gezeigten Route, sonst der naechste Vorschlag. Eigener Marker, damit es sich von allen anderen abhebt */
+let goal = null, goalMk = null;
+function openGoal() {
+  const id = goal.id;
+  open(RIDE[id] ? { k: "ride", id } : FOOD[id] ? { k: "place", id } : goal.t0 ? { k: "bench" } : { k: "show", id: Object.keys(P.shows).find(k => P.shows[k] === goal) });
+}
+function drawGoal(tiny, list, v) {
+  if (!goal) { goalMk?.remove(); return; }
+  const r = RIDE[goal.id], n = list.findIndex(x => x.f === goal) + 1, st = r && stat(r), show = !r && !FOOD[goal.id] && goal.name;
+  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : n || (show && v ? hm(v.m) : "●");
+  goalMk ||= mk(goal.ll, "", openGoal, 6000); if (!goalMk._map) goalMk.addTo(map);
+  goalMk.setLatLng(goal.ll); goalMk.options.title = goalMk.options.alt = `Ziel: ${name}`;
+  setMk(goalMk, `<div class="goal ${tiny ? "tiny" : ""}"><svg viewBox="0 0 48 60" aria-hidden="true"><path d="M24 58C17 46 3 38 3 23a21 21 0 0 1 42 0c0 15-14 23-21 35z"/></svg><i class="${String(tx).length > 3 ? "long" : ""}">${tx}</i><b>${esc(name)}</b></div>`);
+}
+function drawMap() {
+  const z = map.getZoom(), big = z >= 17.4, names = z >= 18.1, tiny = z < 16, sel = view?.k === "ride" ? view.id : null;
+  const list = S.brk ? places() : [], hot = $("#flash").hidden ? null : flashId;
+  for (const k in foodMk) if (goal?.id === k || !list.some(x => x.f.id === k)) { foodMk[k].remove(); delete foodMk[k]; }
+  list.forEach((x, i) => { const f = x.f; if (f === goal) return; foodMk[f.id] ||= mk(f.ll, f.name, () => open({ k: "place", id: f.id }), 2500); setMk(foodMk[f.id], `<div class="pl ${view?.id === f.id ? "sel" : ""}"><i>${i + 1}</i></div>`); });
+  for (const r of P.rides) {
+    const gone = r === goal || (sel !== r.id && (hidden(r) || S.brk)); if (gone) { rideMk[r.id].remove(); continue; } if (!rideMk[r.id]._map) rideMk[r.id].addTo(map);
+    const st = stat(r), w = S.wish[r.id], d = S.done[r.id], off = st.s === "closed" || st.s === "down", o = travelTo(r).best;
+    const c = ["mk", (big || w || sel === r.id || hot === r.id) && "big", hot === r.id && "hot", w && "wish", tiny && "tiny", (off || d) && "state", off && !d && "off", d && "done", sel === r.id && "sel"].filter(Boolean).join(" ");
+    const show = big || w || d || off || sel === r.id || hot === r.id, tx = !show ? "" : d ? "✓" : off ? "×" : st.w != null ? st.w : w ? "★" : "";
+    setMk(rideMk[r.id], `<div class="${c}" style="--c:var(--${reach(o)})"><i>${tx}</i>${names || sel === r.id ? `<b>${esc(r.name)}</b>` : ""}</div>`, sel === r.id ? 3000 : w ? 1000 : off ? -200 : 0);
+  }
+  for (const s of Object.values(P.stations)) {
+    const m = stMk[s.id]; if (s.hotel && !S.set.hotel) { m.remove(); continue; } if (!m._map) m.addTo(map);
+    setMk(m, `<div class="st ${big ? "big" : ""}" style="--c:var(--${s.line})"><i>${big ? esc(P.lines[s.line].name) : ""}</i></div>`);
+  }
+  // Showorte: ein Marker je Ort mit der naechsten Zeit
+  const m = now().m, byV = {};
+  for (const id of showIds()) { const s = P.shows[id], nx = timesOf(id).find(t => t.m > m || (!isOpen() && m > 1140)); if (!nx) continue; const k = s.ll.join(); const plan = timesOf(id).find(t => t.m > m && S.plan[id]?.includes(t.t)); const v = byV[k]; if (!v || (plan && !v.plan) || (nx.m < v.m && !v.plan)) byV[k] = { id, m: plan ? plan.m : nx.m, plan: !!plan, ll: s.ll, ort: s.ort }; }
+  const gk = goal?.ll.join(), gv = byV[gk]; delete byV[gk]; drawGoal(tiny, list, gv);
+  for (const k in venue) if (!byV[k] || !(big || byV[k].plan)) { venue[k].remove(); delete venue[k]; }
+  for (const k in byV) if (big || byV[k].plan) { const v = byV[k]; if (!venue[k]) { venue[k] = mk(v.ll, `Show: ${v.ort}`, () => open({ k: "show", id: venue[k]._id }), 400); } venue[k]._id = v.id; setMk(venue[k], `<div class="sh ${v.plan ? "plan" : ""}"><i>${hm(v.m)}</i></div>`); }
+  big || tiny ? areaLb.remove() : areaLb.addTo(map); z >= 17.9 ? wcLy.addTo(map) : wcLy.remove();
+  const p = me(); meMk.setLatLng(p.ll); accC.setLatLng(p.ll).setRadius(p.kind === "gps" ? p.acc : 0);
+  meMk.getElement()?.firstChild?.classList.toggle("guess", p.kind !== "gps");
+}
+map.on("zoomend", () => { const f = 2 ** (map.getZoom() - 17); paths.setStyle({ weight: Math.min(14, 3.2 * f) }); roads.setStyle({ weight: Math.min(18, 5 * f) }); tracks.setStyle({ weight: Math.max(1, Math.min(4, 1.6 * f)) }); rails.forEach(r => r.setStyle({ weight: Math.max(2.5, Math.min(6, 3.2 * f)) })); drawMap(); });
+function setPoint(ll) {
+  const n = nearest(ll); if (n.off > 120) return toast("Dieser Punkt liegt außerhalb des Parks. Tippe noch einmal.");
+  pick = false; $("#map").style.cursor = ""; S.man = { ll, ...n }; stopGps(); S.gps = false; save(); if (!wide()) setSheet(1); moved(); toast("Standort gesetzt.");
+}
+map.on("click contextmenu", e => { if (pick || e.type === "contextmenu") setPoint([e.latlng.lat, e.latlng.lng]); });
+
+function pathLL(a, b) { const { prev } = from(a.node), o = [b.ll]; for (let n = b.node; n >= 0; n = prev[n]) o.push(P.graph.n[n]); o.push(a.ll); return o.reverse(); }
+function trackPart(ln, x, y) {
+  const t = ln.track, cum = [0]; for (let i = 1; i < t.length; i++) cum.push(cum[i - 1] + dist(t[i - 1], t[i]));
+  const T = cum.at(-1), f = s => ln.frac[ln.order.indexOf(s.id)] * T, a = f(x), b = f(y);
+  const cut = (p, q) => { const at = v => { let i = cum.findIndex(c => c >= v); if (i < 1) return t[Math.max(i, 0)]; const k = (v - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); return [0, 1].map(j => t[i - 1][j] + (t[i][j] - t[i - 1][j]) * k); }; return [at(p), ...t.filter((_, i) => cum[i] > p && cum[i] < q), at(q)]; };
+  return b > a ? cut(a, b) : [...cut(a, T), ...cut(0, b)];
+}
+function drawRoute(o, to, fit) {
+  routeLy.clearLayers(); if (!o) return;
+  const a = me(), segs = o.mode === "walk" ? [["l-route", pathLL(a, to)]] : [["l-route", pathLL(a, o.x)], ["l-" + o.ln.id, trackPart(o.ln, o.x, o.y)], ["l-route", pathLL(o.y, to)]];
+  for (const [c, ll] of segs) { const w = c === "l-route"; Lf.polyline(ll, { className: "l-case", weight: w ? 9 : 12, interactive: false }).addTo(routeLy); Lf.polyline(ll, { className: c, weight: w ? 5 : 7, dashArray: w ? "1 9" : null, lineCap: "round", interactive: false }).addTo(routeLy); }
+  if (fit) { const q = pad(); map.fitBounds(Lf.latLngBounds(segs.flatMap(s => s[1])).pad(.05), { ...q, paddingTopLeft: [q.paddingTopLeft[0] + 20, q.paddingTopLeft[1] + 75] }); } // oben Platz fuer den hohen Zielmarker
+}
+
+/* ---------- Standort ---------- */
+let watch = null;
+function startGps(center) {
+  if (!navigator.geolocation) return toast("Dieser Browser liefert keinen Standort.");
+  if (watch != null) { if (gps) gps.in ? centerOn(gps.ll) : toast("Du bist nicht im Park. Ich rechne ab dem Haupteingang."); return; }
+  let first = center; $("#gps").classList.add("on");
+  watch = navigator.geolocation.watchPosition(p => {
+    const ll = [p.coords.latitude, p.coords.longitude], n = nearest(ll), was = gps, inn = n.off < 120; gpsErr = "";
+    gps = { ll, acc: p.coords.accuracy, node: n.node, off: Math.min(n.off, 60), in: inn };
+    S.gps = true; if (inn) S.man = null; save();
+    if (first) { first = false; inn ? centerOn(ll) : toast("Du bist nicht im Park. Ich rechne ab dem Haupteingang."); }
+    if (!was || was.in !== inn || dist(was.at, ll) > 12) { gps.at = ll; moved(); } else { gps.at = was.at; gps.node = was.node; gps.off = was.off; if (inn) { meMk.setLatLng(ll); accC.setLatLng(ll).setRadius(gps.acc); } }
+  }, e => {
+    if (e.code === 1) { stopGps(); S.gps = false; save(); gpsErr = "Standort nicht erlaubt"; toast("Standort ist nicht freigegeben. Erlaube ihn in den Browser-Einstellungen oder setze ihn unter Einstellungen von Hand."); }
+    else gpsErr = "Kein GPS-Signal";
+    drawStatus();
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+}
+function stopGps() { if (watch != null) navigator.geolocation.clearWatch(watch); watch = null; gps = null; $("#gps").classList.remove("on"); }
+function moved() { TR = {}; update(); }
+
+/* ---------- Oberflaeche ---------- */
+const I = {
+  star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.900L3.5 9.700l5.900-.8z"/></svg>',
+  chk: on => `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="5"/>${on ? '<path d="M8 12.300l2.800 2.700L16 9.500"/>' : ""}</svg>`,
+};
+function waitBox(r) {
+  const s = stat(r);
+  if (s.s === "down") return '<span class="w x">Störung</span>';
+  if (s.s === "closed") return `<span class="w x">${r.winter ? "Winter zu" : "zu"}</span>`;
+  return s.w != null ? `<span class="w">${s.w}<small>Min warten</small></span>` : "";
+}
+function rideRow(r, o = {}) {
+  const w = S.wish[r.id], d = S.done[r.id], tr = travelTo(r).best;
+  const btn = o.check ? `<button type="button" class="ico chk ${d ? "on" : ""}" data-act="done" data-id="${r.id}" aria-pressed="${!!d}" aria-label="${esc(r.name)} erledigt">${I.chk(d)}</button>`
+    : `<button type="button" class="ico star ${w ? "on" : ""} ${w === 2 ? "must" : ""}" data-act="wish" data-id="${r.id}" aria-pressed="${!!w}" aria-label="${esc(r.name)} auf die Wunschliste">${I.star}</button>`;
+  return `<li class="row ${d ? "done" : ""}">${btn}<button type="button" class="go" data-act="ride" data-id="${r.id}"><span class="tx"><strong>${esc(r.name)}</strong><small>${esc(P.areas[r.area].name)} · ${viaTxt(tr)}${unfit(r) ? " · " + unfit(r) : ""}${o.note ? " · " + o.note : ""}</small></span>${waitBox(r)}</button></li>`;
+}
+const nextStops = (ln, x, y) => { const s = stopsOf(ln), i = s.indexOf(x), o = []; for (let k = 1; k < s.length; k++) { const n = s[(i + k) % s.length]; if (n === y) break; o.push(n.name); } return o; };
+function steps(o, name, extra = "") {
+  const li = (c, v, a, b) => `<li class="${c}" style="--v:var(--${v})"><strong>${a}</strong><small>${b}</small></li>`;
+  const m = x => Math.round(x / 10) * 10 + " m", arr = `Ankunft etwa ${hm(now().m + o.t)}${extra}`;
+  if (o.mode === "walk") return `<ol class="steps">${li("", "far", "Zu Fuß gehen", `${mm(o.t)}, ${m(o.m)}`)}${li("", "far", esc(name), arr)}</ol>`;
+  const via = nextStops(o.ln, o.x, o.y);
+  return `<ol class="steps">${li("", "far", `Zur Station ${esc(o.x.name)}`, `${mm(walkMin(o.m1))} zu Fuß, ${m(o.m1)}`)}${li("ride", o.ln.id, `In ${o.ln.id === "ep" ? "den EP-Express" : o.ln.id === "pb" ? "die Panoramabahn" : "die Monorail"} einsteigen`, `${o.waitLive ? "aktuell" : "geschätzt"} ${mm(o.wait)} warten, ${mm(o.ride)} fahren${via.length ? `, über ${via.map(esc).join(" und ")}` : ", nächster Halt"}`)}${li("", "far", `In ${esc(o.y.name)} aussteigen`, `${mm(walkMin(o.m2))} zu Fuß, ${m(o.m2)}`)}${li("", "far", esc(name), arr)}</ol>`;
+}
+function routeBlock(to, name) {
+  const t = travel(me(), to), cur = routeMode === "walk" ? t.walk : t.trains.find(x => x.x.id + x.y.id === routeMode) || t.best;
+  const p = me().kind, opt = (k, o, l) => o ? `<button type="button" class="opt" data-act="mode" data-m="${k}" aria-pressed="${cur === o}"><span>${l}<small>${Math.round(o.m / 10) * 10} m Fußweg</small></span><b>${mm(o.t)}</b></button>` : "";
+  return { cur, html: `<h3>Weg ab ${p === "gps" ? "deinem Standort" : p === "man" ? "dem gesetzten Punkt" : "Haupteingang"}</h3><div class="opts">${opt("walk", t.walk, "Zu Fuß")}${t.trains.map(x => opt(x.x.id + x.y.id, x, `${x.ln.name}: ${esc(x.x.name)} bis ${esc(x.y.name)}`)).join("")}</div>${steps(cur, name)}` };
+}
+const legend = `<p class="legend"><span class="lg-goal">Ziel</span><span class="lg-wish">Wunsch</span><span style="--v:var(--near)">bis ${NEAR_MIN} Min zu Fuß</span><span style="--v:var(--far)">weiter zu Fuß</span><span style="--v:var(--ep)">EP-Express</span><span style="--v:var(--pb)">Panoramabahn</span><span style="--v:var(--mb)">Monorail</span><span style="--v:var(--off)">zu</span></p>`;
+
+const skipBtn = sh => `<button type="button" class="btn" data-act="skip" data-id="${sh.id}" data-t="${sh.t}">${sh.alt ? `Auslassen, lieber ${sh.alt}` : "Show auslassen"}</button>`;
+const segBrk = (k, o) => `<div class="seg">${o.map(([v, l]) => `<button type="button" data-act="brk" data-k="${k}" data-v="${v}" aria-pressed="${String(S.brk[k]) === v}">${l}</button>`).join("")}</div>`;
+const seat = f => f.drin === 2 ? "Plätze drinnen" : f.drin ? "vermutlich Plätze drinnen" : "eher draußen";
+const KIND = { R: "Restaurant", C: "Café/Bar", S: "Imbiss" }, OPEN = { open: "offen", unknown: "Öffnung unbekannt", closed: "zu", plan: "" };
+function vBreak() {
+  const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = isOpen() ? nextShow() : null, bn = nearBench(), eat = b.mode === "eat";
+  let h = `<div class="brk"><h2>${eat ? "Essenspause" : "Pause"}${since > 0 ? ` seit ${since} Min` : ""}</h2><button type="button" class="btn main" data-act="brkend">Pause beenden</button></div>${segBrk("mode", [["rest", "Ausruhen"], ["eat", "Essen"]])}<div style="height:8px"></div>${segBrk("warm", [["true", "Drinnen im Warmen"], ["false", "Auch draußen"]])}`;
+  if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${esc(sh.show.name)} beginnt um ${sh.t}. ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
+  if (!eat && bn) h += `<p style="margin-top:12px"><button type="button" class="opt" style="width:100%" data-act="bench"><span>Nächste Sitzbank<small>draußen, ${Math.max(10, Math.round(bn.m / 10) * 10)} m</small></span><b>${mm(walkMin(bn.m))}</b></button></p>`;
+  h += `<h3>${eat ? "Nächste Restaurants" : "Nächste Cafés und Restaurants"}</h3>`;
+  h += ps.length ? `<ul>${ps.map((x, i) => `<li class="row"><span class="num">${i + 1}</span><button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><p class="muted" style="margin-top:12px">Gehzeiten sind in der Pause gemütlich gerechnet.</p>` : `<p>Gerade ist nichts Passendes offen. Probiere „Auch draußen“.</p>`;
+  const t = ps[0]; return { h, route: t && { mode: "walk", m: t.m, t: walkMin(t.m) }, to: t?.f };
+}
+function vPlace(id) {
+  const f = FOOD[id], s = fstat(f), rb = routeBlock(f, f.name);
+  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${rb.html}`, route: rb.cur, to: f };
+}
+function vBench() { const b = nearBench(), rb = routeBlock(b, "Sitzbank"); return { h: `${back}<h2>Nächste Sitzbank</h2><p class="muted">Draußen. Ob gerade ein Platz frei ist, weiß die App nicht.</p>${rb.html}`, route: rb.cur, to: b }; }
+/* Hinweis auf der Karte: nah und kaum Wartezeit */
+let flashId = null, flashAt = 0; const flashSeen = {};
+function flash() {
+  const el = $("#flash"), sp = spont(), sh = isOpen() ? nextShow() : null, t = Date.now();
+  const quiet = S.brk || view || me().kind === "start" || (!wide() && snap === 2) || (sh && sh.m - SHOW_BUFFER - trip(sh).t - now().m < 20);
+  if (flashId && (!sp.some(r => r.id === flashId) || t - flashAt > 180000)) { flashSeen[flashId] = t; flashId = null; }
+  if (!flashId && !quiet && t - flashAt > 480000) { const r = sp.find(r => !flashSeen[r.id] || t - flashSeen[r.id] > 3600000); if (r) { flashId = r.id; flashAt = t; } }
+  const on = flashId && !quiet; if (!on) { el.hidden = true; return; }
+  const r = RIDE[flashId], h = `<button type="button" class="fl" data-act="ride" data-id="${r.id}"><small>Spontan mitnehmen?</small><strong>${esc(r.name)}</strong><span>${mm(travelTo(r).walk.t)} zu Fuß, ${stat(r).w ? `${stat(r).w} Min warten` : "keine Wartezeit"}</span></button><button type="button" class="ico" data-act="noflash" aria-label="Hinweis schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+  if (el._h !== h) { el._h = h; el.innerHTML = h; } el.hidden = false;
+}
+function vNow() {
+  if (S.brk) return vBreak();
+  const rk = ranking(), n = now().m, op = isOpen(), sh = op ? nextShow() : null, all = P.rides.filter(r => S.wish[r.id]), dn = all.filter(r => S.done[r.id]).length;
+  let h = "", route = null, to = null; const seen = op && askSeen();
+  if (seen) h += `<div class="ask"><strong>Habt ihr „${esc(P.shows[seen.id].name)}“ um ${seen.t} gesehen?</strong><div class="btns"><button type="button" class="btn" data-act="seen" data-id="${seen.id}">Ja, abhaken</button><button type="button" class="btn" data-act="unseen" data-id="${seen.id}">Nein, später</button></div></div>`;
+  if (sh) {
+    const t = trip(sh), leave = sh.m - SHOW_BUFFER - t.t;
+    if (leave - n < 15) { h += `<div class="alert"><strong>${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${esc(sh.show.name)}</strong><br>${sh.t} Uhr, ${esc(sh.show.ort)}. ${viaTxt(t)}<br><button type="button" class="btn" data-act="show" data-id="${sh.id}">Weg zeigen</button> ${skipBtn(sh)}</div>`; }
+    else h += `<p class="muted" style="margin-bottom:10px">Deine nächste Show: ${esc(sh.show.name)}, ${sh.t} Uhr. Spätestens ${hm(leave)} losgehen.${sh.alt ? ` Ausweichtermin: ${sh.alt}.` : ""}</p>`;
+  }
+  const go = rk.filter(x => !x.off), top = go[0];
+  if (!all.length) h += `<div class="next"><h2>Stell deine Wunschliste zusammen</h2><p>Markiere unter „Attraktionen“ alles mit einem Stern, was du fahren möchtest. Hier steht dann immer, was als Nächstes am besten passt.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button></div></div>`;
+  else if (!top) h += `<div class="next"><h2>${dn === all.length ? "Alles geschafft!" : "Gerade ist nichts davon offen"}</h2><p>${dn === all.length ? `Du hast alle ${dn} Wünsche abgehakt.` : "Sobald eine Attraktion deiner Liste öffnet, steht sie hier."}</p></div>`;
+  else if (top.late) {
+    const t = trip(sh); route = t; to = sh.show;
+    h = (seen ? h.slice(0, h.indexOf("</div></div>") + 12) : "") + `<div class="next"><p class="muted">Als Nächstes</p><h2>${esc(sh.show.name)}</h2><p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt keine Fahrt von deiner Liste mehr sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns"><button type="button" class="btn" data-act="show" data-id="${sh.id}">Details</button>${skipBtn(sh)}</div></div>`;
+  }
+  else {
+    route = top.tr; to = top.r;
+    const tx = top.st.w != null ? `${mm(top.tr.t)} Weg und ${top.st.w} Min warten` : `${mm(top.tr.t)} Weg${op ? ", keine Live-Wartezeit" : ""}`;
+    h += `<div class="next"><p class="muted">${op ? "Als Nächstes" : "Guter Start ab " + (me().kind === "start" ? "Haupteingang" : "hier")}</p><h2>${esc(top.r.name)}</h2><p class="sum">${esc(P.areas[top.r.area].name)}. ${tx}.${unfit(top.r) ? ` <span style="color:var(--warn)">${unfit(top.r)}.</span>` : ""}</p>${steps(top.tr, top.r.name, top.st.w != null ? `, dran gegen ${hm(n + top.total)}` : "")}<div class="btns"><button type="button" class="btn main" data-act="done" data-id="${top.r.id}">Erledigt</button><button type="button" class="btn" data-act="ride" data-id="${top.r.id}">Details</button></div></div>`;
+  }
+  const rest = top?.late ? go : go.slice(1), off = rk.filter(x => x.off);
+  if (rest.length) h += `<h3>Danach, sortiert nach Weg und Wartezeit</h3><ul>${rest.map(x => rideRow(x.r, { check: 1, note: x.late ? "knapp vor der Show" : "" })).join("")}</ul>`;
+  if (op) {
+    const near = spont().slice(0, 3);
+    if (near.length) h += `<h3>Spontan: nah und kaum Wartezeit</h3><ul>${near.map(r => rideRow(r)).join("")}</ul>`;
+  }
+  if (off.length) h += `<h3>Gerade nicht möglich</h3><ul>${off.map(x => rideRow(x.r, { check: 1 })).join("")}</ul>`;
+  if (dn) h += `<h3>Erledigt: ${dn} von ${all.length}</h3><ul>${all.filter(r => S.done[r.id]).map(r => rideRow(r, { check: 1 })).join("")}</ul>`;
+  return { h: h + legend, route, to };
+}
+const FILT = { all: "Alle", wish: "Wunschliste", A: "Achterbahnen", I: "Themenfahrten", F: "Fahrgeschäfte", W: "Wasser", K: "Kinder", X: "Winter-Extras" };
+const SORT = { near: "Nächste zuerst", wait: "Kürzeste Wartezeit", area: "Nach Bereich" };
+function vRides() {
+  const q = query.trim().toLowerCase();
+  let x = P.rides.filter(r => (filter === "all" || (filter === "wish" ? S.wish[r.id] : r.art === filter)) && (!q || (r.name + " " + P.areas[r.area].name + " " + r.nr).toLowerCase().includes(q)));
+  const out = x.filter(r => unfit(r) && !S.wish[r.id] && !S.done[r.id]).length; x = x.filter(r => !hidden(r));
+  const off = r => ["down", "closed"].includes(stat(r).s) ? 1 : 0;
+  const head = `<p class="muted">${x.length} Attraktionen. Stern antippen: Wunsch, nochmal antippen: Muss, danach wieder aus.</p>${out ? `<button type="button" class="btn slim" data-act="showall">${showAll ? "Unpassende wieder ausblenden" : `${out} unpassende ausgeblendet. Anzeigen`}</button>` : ""}`;
+  if (sort === "area") { const g = Object.groupBy ? Object.groupBy(x, r => r.area) : x.reduce((o, r) => ((o[r.area] ||= []).push(r), o), {}); return { h: head + Object.keys(g).sort((a, b) => P.areas[a].name.localeCompare(P.areas[b].name, "de")).map(a => `<h3>${esc(P.areas[a].name)}</h3><ul>${g[a].map(r => rideRow(r)).join("")}</ul>`).join("") }; }
+  x.sort((a, b) => off(a) - off(b) || (sort === "wait" ? (stat(a).w ?? 999) - (stat(b).w ?? 999) : 0) || travelTo(a).best.t - travelTo(b).best.t);
+  return { h: head + (x.length ? `<ul>${x.map(r => rideRow(r)).join("")}</ul>` : `<p>Nichts gefunden. ${filter === "wish" ? "Markiere Attraktionen mit einem Stern." : ""}</p>`) };
+}
+const expanded = new Set();
+function showCard(id, head = true) {
+  const s = P.shows[id], ts = timesOf(id), m = now().m, op = isOpen(), t = travelTo({ ...s, id }).best, nx = ts.find(x => x.m > m), left = ts.filter(x => !op || x.m > m), all = !head || expanded.has(id) || left.length < 7, vis = left.filter((x, i) => all || i < 5 || S.plan[id]?.includes(x.t)), more = left.length - vis.length;
+  return `<div class="show">${head ? `<button type="button" class="hd" data-act="show" data-id="${id}"><strong>${esc(s.name)}</strong><small class="muted">${esc(s.ort)} · ${viaTxt(t)}${op && nx && m + t.t > nx.m ? ` · ${nx.t} schaffst du nicht mehr` : ""}</small></button>` : ""}<div class="times">${vis.map(x => `<button type="button" class="time" data-act="plan" data-id="${id}" data-t="${x.t}" aria-pressed="${!!S.plan[id]?.includes(x.t)}">${x.t}</button>`).join("")}${more ? `<button type="button" class="time" data-act="more" data-id="${id}" aria-label="${more} weitere Zeiten zeigen">+${more}</button>` : ""}${vis.length ? "" : `<span class="muted">Heute vorbei</span>`}</div></div>`;
+}
+const preview = () => timesToday() || S.set.demo ? "" : `<div class="alert">Für heute liegen keine Showzeiten vor. Du siehst die Zeiten vom ${P.vorschau.datum.slice(8)}.${P.vorschau.datum.slice(5, 7)}. als Vorschau, sie können abweichen.</div>`;
+function vShows() {
+  const m = now().m, op = isOpen(), nx = id => { const p = timesOf(id).find(t => S.plan[id]?.includes(t.t) && (!op || t.m > m))?.m; return p ? p - 2000 : op ? timesOf(id).find(t => t.m > m)?.m ?? 5000 : timesOf(id)[0].m; };
+  return { h: preview() + `<p class="muted">Tippe alle Uhrzeiten an, die für euch passen. Die App führt euch zur nächsten und merkt sich die anderen als Ausweichtermin.</p>` + showIds().sort((a, b) => nx(a) - nx(b)).map(id => showCard(id)).join("") };
+}
+function vLines() {
+  return { h: `<p class="muted">EP-Express und Panoramabahn fahren nur in eine Richtung. Die Reihenfolge unten ist die Fahrtrichtung.</p>` + Object.values(P.lines).map(l => `<section class="line" style="--v:var(--${l.id})"><h2>${l.name}</h2><p class="muted">${S.set[l.id] ? "" : "In den Einstellungen abgeschaltet. "}Ganze Runde ${l.id === "mb" ? "gut 7" : l.loop} Min</p><ol>${stopsOf(l).map(s => { const w = stWait(s); return `<li><button type="button" data-act="station" data-id="${s.id}"><span><strong>${esc(s.name)}</strong> <small class="muted">${mm(walkMin(walkM(me(), s)))} zu Fuß</small></span><span class="muted">${w.closed ? "zu" : w.live ? w.w + " Min warten" : ""}</span></button></li>`; }).join("")}</ol></section>`).join("") };
+}
+const back = '<button type="button" class="back" data-act="back">‹ Zurück</button>';
+function vRide(id) {
+  const r = RIDE[id], s = stat(r), rb = routeBlock(r, r.name), w = S.wish[id], d = S.done[id];
+  const f = [ART[r.art], `${P.areas[r.area].name}`, r.min && `ab ${r.min} cm`, r.age && `ab ${r.age} Jahren`, r.max && `bis ${r.max} cm`, r.bis && `bis ${r.bis} Jahre`].filter(Boolean);
+  const st = s.s === "open" ? s.w != null ? `${s.w} Min Wartezeit` : "Keine Live-Wartezeit" : s.s === "down" ? "Gerade gestört" : s.s === "closed" ? r.winter ? "Im Winter geschlossen" : "Gerade geschlossen" : "Park ist geschlossen";
+  return { h: `${back}<h2>${esc(r.name)}</h2><p class="facts">${f.map(x => `<span>${esc(x)}</span>`).join("")}</p><p><strong>${st}</strong></p>${r.note && !r.bis ? `<p class="muted">${esc(r.note)}</p>` : ""}${unfit(r) ? `<div class="alert" style="margin-top:8px">${unfit(r)}. Prüfe die Angaben in den Einstellungen oder vor Ort.</div>` : ""}<div class="btns"><button type="button" class="btn ${w ? "on" : ""}" data-act="wish" data-id="${id}">${w === 2 ? "Muss ich fahren" : w ? "Auf der Wunschliste" : "Auf die Wunschliste"}</button><button type="button" class="btn ${d ? "" : "main"}" data-act="done" data-id="${id}">${d ? "Doch nicht erledigt" : "Erledigt"}</button></div>${rb.html}`, route: rb.cur, to: r };
+}
+function vShow(id) { const s = P.shows[id], rb = routeBlock(s, s.ort); return { h: `${back}<h2>${esc(s.name)}</h2><p class="facts"><span>${esc(s.ort)}</span><span>${esc(P.areas[s.area].name)}</span></p>${preview()}${showCard(id, false)}${rb.html}`, route: rb.cur, to: s }; }
+function vStation(id) {
+  const s = P.stations[id], l = P.lines[s.line], w = stWait(s), t = { mode: "walk", m: walkM(me(), s) }; t.t = walkMin(t.m);
+  const to = stopsOf(l).filter(x => x !== s).map(x => ({ x, r: ((l.frac[l.order.indexOf(x.id)] - l.frac[l.order.indexOf(id)] + 1) % 1) * l.loop })).sort((a, b) => a.r - b.r);
+  return { h: `${back}<h2>${l.name}: ${esc(s.name)}</h2><p>${w.closed ? "Gerade geschlossen" : w.live ? `${w.w} Min Wartezeit` : "Keine Live-Wartezeit"}. ${mm(t.t)} zu Fuß.</p><h3>Von hier aus erreichst du</h3><ul>${to.map(o => `<li class="row"><button type="button" class="go" data-act="station" data-id="${o.x.id}"><span class="tx"><strong>${esc(o.x.name)}</strong></span><span class="w">${Math.round(o.r)}<small>Min Fahrt</small></span></button></li>`).join("")}</ul>`, route: t, to: s };
+}
+function vArea(id) {
+  const a = P.areas[id], rs = P.rides.filter(r => r.area === id && !hidden(r)), c = { ...nearest(a.c) };
+  const st = Object.values(P.stations).filter(s => !s.hotel || S.set.hotel).map(s => ({ s, m: walkM(c, s) })).sort((x, y) => (y.s.area === id) - (x.s.area === id) || x.m - y.m).slice(0, 3);
+  const sh = showIds().filter(i => P.shows[i].area === id);
+  return { h: `${back}<h2>${esc(a.name)}</h2><h3>Nächste Stationen</h3><ul>${st.map(({ s, m }) => `<li class="row"><button type="button" class="go" data-act="station" data-id="${s.id}"><span class="tx"><strong>${esc(s.name)}</strong><small><span class="via" style="--v:var(--${s.line})">${P.lines[s.line].name}</span>${s.area === id ? " · in diesem Bereich" : ""}</small></span><span class="w">${Math.max(1, Math.round(walkMin(m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><h3>Attraktionen</h3><ul>${rs.map(r => rideRow(r)).join("")}</ul>${sh.length ? `<h3>Shows</h3>${sh.map(i => showCard(i)).join("")}` : ""}` };
+}
+function render(fit) {
+  const b = $("#body"), top = b.scrollTop;
+  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench }[view.k](view.id) : { now: vNow, rides: vRides, shows: vShows, lines: vLines }[tab]();
+  $("#tools").hidden = !!view || tab !== "rides";
+  b.innerHTML = v.h; b.scrollTop = fit === undefined ? top : 0;
+  document.querySelectorAll("#tabs button").forEach(x => x.dataset.tab === tab && !view ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"));
+  goal = v.to || (view || tab !== "now" ? vNow().to : null) || null;
+  drawRoute(v.route, v.to, fit === true && !!view);
+}
+function drawChips() { $("#chips").innerHTML = `<button type="button" class="chip" data-act="sort">${SORT[sort]} ⇅</button>` + Object.entries(FILT).map(([k, v]) => `<button type="button" class="chip" data-act="filter" data-f="${k}" aria-pressed="${filter === k}">${v}</button>`).join(""); }
+function drawStatus() {
+  const h = hours(), m = now().m, op = isOpen(); let a, b;
+  if (S.set.demo) { a = `Testmodus, ${hm(m)} Uhr`; b = '<span class="bad">Wartezeiten sind ausgedacht</span>'; }
+  else {
+    const tm = new Date(Date.now() + 864e5), nx = hours(fmtP.format(tm).slice(0, 10));
+    a = op ? `Offen bis ${hm(h?.c ?? 1140)}` : h && m < h.o ? `Öffnet um ${hm(h.o)}` : nx ? `Zu, morgen ${hm(nx.o)} bis ${hm(nx.c)}` : "Park geschlossen";
+    const g = age(); b = !live ? (netOk ? "Lade Live-Daten …" : '<span class="bad">Offline, noch keine Live-Daten</span>') : g > 10 ? `<span class="bad">Live-Daten von ${hm(berlin(live.at).m)}${berlin(live.at).d !== real().d ? " (nicht heute)" : ""}</span>` : `Live-Daten von ${hm(berlin(live.at).m)}`;
+  }
+  const p = me().kind; b += `<br><span>${gpsErr || (p === "gps" ? `GPS auf ${Math.round(gps.acc)} m genau` : p === "man" ? "Standort von Hand gesetzt" : gps ? "Nicht im Park, Start: Haupteingang" : "Start: Haupteingang, GPS aus")}</span>`;
+  $("#status").innerHTML = `<strong>${a}</strong><span>${b}</span>`;
+}
+function update(fit) { $("#pause").classList.toggle("on", !!S.brk); drawStatus(); render(fit); flash(); drawMap(); }
+function open(v, fit = true) { routeMode = "best"; hist.push(view); view = v; if (!wide() && sheetH() < innerHeight * .3) setSheet(1); update(fit); if (v.k === "area" && fit) map.fitBounds(areaLy[v.id].getBounds().pad(.1), pad()); }
+const hist = [];
+function fitBreak() { const x = places().slice(0, 5).map(p => p.f.ll); if (x.length) map.fitBounds(Lf.latLngBounds([me().ll, ...x]).pad(.15), { ...pad(), maxZoom: 18.5 }); }
+let tt;
+function toast(txt, label, fn) {
+  const d = document.createElement("div"); d.append(txt);
+  if (label) { const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = () => { fn(); d.remove(); }; d.append(b); } else d.style.paddingRight = "16px";
+  const box = $("#toast"); while (box.children.length > 1) box.firstChild.remove(); box.append(d); setTimeout(() => d.remove(), label ? 9000 : 5000);
+}
+
+/* ---------- Bogen ---------- */
+const snaps = () => { const h = innerHeight; return [96, Math.round(h * .42), Math.round(h * .84) - 58]; };
+let snap = 1;
+const sheetH = () => wide() ? 0 : snaps()[snap];
+function setSheet(i) { snap = i; queueMicrotask(flash); document.documentElement.style.setProperty("--sheet", snaps()[i] + "px"); }
+{
+  const g = $("#grip"), sh = $("#sheet"); let y0 = null, h0, mv = false;
+  g.addEventListener("pointerdown", e => { y0 = e.clientY; h0 = sh.offsetHeight; mv = false; g.setPointerCapture(e.pointerId); });
+  g.addEventListener("pointermove", e => { if (y0 == null) return; const d = y0 - e.clientY; if (Math.abs(d) > 5) { mv = true; sh.classList.add("drag"); } if (mv) document.documentElement.style.setProperty("--sheet", Math.max(80, Math.min(snaps()[2], h0 + d)) + "px"); });
+  const end = () => { if (y0 == null) return; y0 = null; sh.classList.remove("drag"); if (mv) { const h = sh.offsetHeight, s = snaps(); setSheet(s.reduce((b, x, i) => Math.abs(x - h) < Math.abs(s[b] - h) ? i : b, 0)); } };
+  g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
+  g.addEventListener("click", () => { if (!mv) setSheet((snap + 1) % 3); mv = false; });
+}
+
+/* ---------- Einstellungen und Teilen ---------- */
+const seg = (k, o) => `<div class="seg">${Object.entries(o).map(([v, l]) => `<button type="button" data-act="set" data-k="${k}" data-v="${v}" aria-pressed="${String(S.set[k]) === v}">${l}</button>`).join("")}</div>`;
+function drawSettings() {
+  $("#dlg-body").innerHTML = `
+  <fieldset><legend>Standort</legend><div class="btns" style="margin-top:0"><button type="button" class="btn" data-act="gps2">GPS verwenden</button><button type="button" class="btn" data-act="pick">Auf der Karte setzen</button></div></fieldset>
+  <fieldset><legend>Bahn statt laufen</legend>${seg("prefer", { fast: "Nur wenn schneller", less: "Ausgewogen", train: "So oft es geht" })}<p class="muted" style="margin-top:6px">${{ fast: "Bahn nur, wenn sie Zeit spart.", less: "Bahn, wenn sie höchstens 8 Minuten länger dauert und den Fußweg deutlich verkürzt.", train: "Bahn, auch wenn sie bis zu 20 Minuten länger dauert. Bis 5 Gehminuten geht es zu Fuß." }[S.set.prefer]}</p></fieldset>
+  <fieldset><legend>Diese Bahnen nutzen</legend>${Object.values(P.lines).map(l => `<label class="sw tight"><span class="via" style="--v:var(--${l.id})">${l.name}</span><input type="checkbox" data-set="${l.id}" ${S.set[l.id] ? "checked" : ""}></label>`).join("")}</fieldset>
+  <fieldset><legend>Gehtempo</legend>${seg("pace", { slow: "Gemütlich", normal: "Normal", fast: "Flott" })}</fieldset>
+  <fieldset><legend>Alter der Kinder</legend><div class="two"><label>von <input id="ageA" type="number" inputmode="numeric" min="0" max="17" value="${S.set.ageA || ""}" placeholder="Jahre"></label><label>bis <input id="ageB" type="number" inputmode="numeric" min="0" max="17" value="${S.set.ageB || ""}" placeholder="Jahre"></label></div><p class="muted" style="margin-top:6px">Bei einem Kind reicht „von“. Was nicht für alle passt, verschwindet aus Liste und Karte. Eure Wünsche bleiben sichtbar.</p></fieldset>
+  <fieldset><legend><label for="kid">Größe der kleinsten Person in cm (optional)</label></legend><input id="kid" type="number" inputmode="numeric" min="60" max="210" value="${S.set.kid || ""}" placeholder="z. B. 118"></fieldset>
+  <label class="sw"><span>Hotelgast<small>Mit Station „Hotels“ und früherem Einlass</small></span><input type="checkbox" data-set="hotel" ${S.set.hotel ? "checked" : ""}></label>
+  <fieldset><legend>Darstellung</legend>${seg("theme", { auto: "Automatisch", light: "Hell", dark: "Dunkel" })}</fieldset>
+  <fieldset><legend>Auswahl übertragen</legend><p class="muted" style="margin-bottom:8px">Die Auswahl liegt nur auf diesem Gerät. Mit dem Link kommt sie auf ein anderes.</p><div class="btns" style="margin:0 0 8px"><button type="button" class="btn" data-act="share">Link kopieren</button></div><input id="imp" type="text" placeholder="Link hier einfügen" aria-label="Link mit Auswahl einfügen" autocomplete="off"></fieldset>
+  <label class="sw"><span>Testmodus<small>Zum Ausprobieren zu Hause, mit ausgedachten Wartezeiten</small></span><input type="checkbox" data-set="demo" ${S.set.demo ? "checked" : ""}></label>
+  <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
+}
+const shareHash = () => "#w=" + P.rides.filter(r => S.wish[r.id]).map(r => r.nr + (S.wish[r.id] === 2 ? "!" : "")).join(",") + "&s=" + Object.entries(S.plan).map(([k, t]) => k.slice(0, 8) + "@" + t.join("_")).join(",");
+function importHash(h) {
+  const m = /#w=([^&]*)(?:&s=(.*))?$/.exec(h); if (!m) return false;
+  const w = {}, p = {};
+  for (const c of decodeURIComponent(m[1]).split(",")) { const r = P.rides.find(x => x.nr === c.replace("!", "")); if (r) w[r.id] = c.endsWith("!") ? 2 : 1; }
+  for (const c of decodeURIComponent(m[2] || "").split(",")) { const [k, t] = c.split("@"), id = Object.keys(P.shows).find(i => i.slice(0, 8) === k); if (id && /^\d\d:\d\d(_\d\d:\d\d)*$/.test(t)) p[id] = t.split("_"); }
+  const n = Object.keys(w).length; if (!n && !Object.keys(p).length) return false;
+  toast(`Auswahl mit ${n} Attraktionen übernehmen? Sie ersetzt die jetzige.`, "Übernehmen", () => { S.wish = w; S.plan = p; save(); update(); }); return true;
+}
+const dark = matchMedia("(prefers-color-scheme: dark)");
+const theme = () => { document.documentElement.dataset.theme = S.set.theme === "auto" ? (dark.matches ? "dark" : "light") : S.set.theme; };
+dark.addEventListener("change", theme);
+
+/* ---------- Ereignisse ---------- */
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act],[data-tab]"); if (!b) return;
+  const { act, id, tab: tb } = b.dataset;
+  if (tb) { tab = tb; view = null; hist.length = 0; if (!wide() && snap === 0) setSheet(1); return update(false); }
+  if (act === "wish") { const w = S.wish[id]; if (!w) S.wish[id] = 1; else if (w === 1) S.wish[id] = 2; else delete S.wish[id]; save(); update(); }
+  else if (act === "done") {
+    const o = S.done[id], w = S.wish[id]; if (o) delete S.done[id]; else { S.done[id] = hm(now().m); S.wish[id] ||= 1; }
+    save(); if (view && !o) { view = null; tab = "now"; hist.length = 0; } update(o ? undefined : false);
+    if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; if (!w) delete S.wish[id]; save(); update(); });
+  }
+  else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench") open({ k: act, id });
+  else if (act === "back") { view = hist.pop() || null; routeMode = "best"; update(false); }
+  else if (act === "mode") { routeMode = b.dataset.m; render(true); }
+  else if (act === "plan") { const t = b.dataset.t, x = S.plan[id] || [], n = x.includes(t) ? x.filter(y => y !== t) : [...x, t].sort(); if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(); }
+  else if (act === "skip" || act === "seen" || act === "unseen") {
+    const old = S.plan[id], m = now().m, n = act === "seen" ? [] : old.filter(t => act === "skip" ? t !== b.dataset.t : mins(t) > m), nx = n.find(t => mins(t) > m);
+    if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(false);
+    toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; save(); update(); });
+  }
+  else if (act === "pause") { if (!S.brk) { S.brk = { d: now().d, m: now().m, mode: "rest", warm: true }; save(); } tab = "now"; view = null; hist.length = 0; if (!wide() && snap !== 1) setSheet(1); moved(); fitBreak(); }
+  else if (act === "brk") { const v = b.dataset.v; S.brk[b.dataset.k] = v === "true" ? true : v === "false" ? false : v; save(); update(); fitBreak(); }
+  else if (act === "brkend") { S.brk = null; save(); moved(); fitPark(); toast("Weiter geht’s."); }
+  else if (act === "showall") { showAll = !showAll; update(); }
+  else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
+  else if (act === "more") { expanded.add(id); render(); }
+  else if (act === "filter") { filter = b.dataset.f; drawChips(); render(false); }
+  else if (act === "sort") { const k = Object.keys(SORT); sort = k[(k.indexOf(sort) + 1) % k.length]; drawChips(); render(false); }
+  else if (act === "fit") fitPark();
+  else if (act === "locate") startGps(true);
+  else if (act === "gps2") { $("#dlg").close(); S.man = null; save(); moved(); startGps(true); }
+  else if (act === "pick") { $("#dlg").close(); pick = true; $("#map").style.cursor = "crosshair"; if (!wide()) setSheet(0); toast("Tippe auf der Karte auf deinen Standort."); }
+  else if (act === "settings") { drawSettings(); $("#dlg").showModal(); }
+  else if (act === "set") { S.set[b.dataset.k] = b.dataset.v; save(); theme(); drawSettings(); moved(); }
+  else if (act === "share") { const u = location.href.split("#")[0] + shareHash(); navigator.clipboard?.writeText(u).then(() => { b.textContent = "Kopiert"; }, () => { $("#imp").value = u; $("#imp").select(); }) ?? ($("#imp").value = u); }
+  else if (act === "newday") { const o = { done: S.done, plan: S.plan }; S.done = {}; S.plan = {}; S.brk = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Die Wunschliste bleibt.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
+});
+$("#q").addEventListener("input", e => { query = e.target.value; render(false); });
+$("#q").addEventListener("focus", () => { if (!wide()) setSheet(2); });
+$("#dlg").addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.set) S.set[t.dataset.set] = t.checked; else if (t.id === "kid" || t.id === "ageA" || t.id === "ageB") S.set[t.id] = Math.max(0, +t.value || 0);
+  else if (t.id === "imp") { if (importHash(t.value)) $("#dlg").close(); return; } else return;
+  save(); moved();
+});
+// Enter in einem Feld soll den Dialog nicht ungespeichert schliessen
+$("#dlg").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input")) { e.preventDefault(); e.target.blur(); } });
+if (!("closedBy" in HTMLDialogElement.prototype)) $("#dlg").addEventListener("click", e => { const r = $("#dlg").getBoundingClientRect(); if (e.target === $("#dlg") && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)) $("#dlg").close(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && age() > 1.5) refresh(); });
+addEventListener("online", refresh);
+addEventListener("resize", () => { setSheet(snap); map.invalidateSize(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 120000);
+setInterval(() => { if (!document.hidden) { TR = {}; update(); } }, 30000);
+
+/* ---------- Start ---------- */
+if (S.brk && (S.brk.d !== now().d || now().m - S.brk.m > 180 || now().m < S.brk.m)) S.brk = null; // alte Pause verfaellt
+theme(); setSheet(1); drawChips(); fitPark(); map.fire("zoomend"); update(false); refresh();
+if (S.gps) startGps(false);
+if (location.hash && importHash(location.hash)) history.replaceState(null, "", location.pathname);
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) toast("Neue Version geladen.", "Aktualisieren", () => location.reload()); });
+  navigator.serviceWorker.register("sw.js");
+}

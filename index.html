@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.themeparks.wiki; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>Parkbegleiter</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Parkbegleiter">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1 class="sr">Parkbegleiter für den Europa-Park</h1>
+<main id="map" aria-label="Parkkarte"></main>
+
+<div id="top">
+  <button id="status" type="button" data-act="settings"></button>
+  <p id="src">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, live: <a href="https://themeparks.wiki">themeparks.wiki</a></p>
+</div>
+
+<div id="ctrl">
+  <button type="button" data-act="settings" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+  <button type="button" data-act="fit" aria-label="Ganzen Park zeigen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button type="button" data-act="locate" id="gps" aria-label="Meinen Standort zeigen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+</div>
+
+<button type="button" id="pause" data-act="pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10.5h1.5a2.5 2.5 0 0 1 0 5H17M8 3v3M12.5 3v3"/></svg>Pause</button>
+<div id="flash" role="status" hidden></div>
+
+<section id="sheet" aria-label="Planung">
+  <button id="grip" type="button" aria-label="Bereich vergrößern oder verkleinern"><span></span></button>
+  <div id="tools" hidden>
+    <input id="q" type="search" placeholder="Attraktion oder Bereich suchen" aria-label="Attraktion oder Bereich suchen" autocomplete="off">
+    <div id="chips" class="chips"></div>
+  </div>
+  <div id="body" tabindex="-1"></div>
+</section>
+
+<nav id="tabs" aria-label="Hauptbereiche">
+  <button type="button" data-tab="now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>Jetzt</button>
+  <button type="button" data-tab="rides"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></svg>Attraktionen</button>
+  <button type="button" data-tab="shows"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>Shows</button>
+  <button type="button" data-tab="lines"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3.5" width="14" height="13" rx="3"/><path d="M5 11h14M8 20.5l2-4M16 20.5l-2-4M9 14h.01M15 14h.01"/></svg>Bahnen</button>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="dlg" closedby="any" aria-labelledby="dlg-t">
+  <form method="dialog">
+    <header><h1 id="dlg-t">Einstellungen</h1><button class="btn quiet" value="ok" autofocus>Fertig</button></header>
+    <div id="dlg-body"></div>
+  </form>
+</dialog>
+
+<script src="vendor/leaflet.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
