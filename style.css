@@ -179,6 +179,10 @@ h3{font-size:14px;color:var(--ink2);font-weight:600;margin:20px 0 4px}
 .pl2{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:14px}
 .pl2 span{display:flex;align-items:center;gap:6px}
 .pl2 svg{color:var(--rest)}
+.imp{display:flex;gap:8px}
+.imp input{flex:1}
+.hid li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--rule)}
+.hid .btn{flex:none;font-size:14.5px}
 .btn.slim{margin:8px 0 2px;font-size:14.5px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .two label{display:flex;align-items:center;gap:8px}
