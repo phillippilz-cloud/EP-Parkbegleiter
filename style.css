@@ -64,6 +64,15 @@ ul,ol{list-style:none}
 .goal.tiny i{height:38px;font-size:17px}
 .goal.tiny i.long{font-size:10.5px}
 .goal.tiny b{top:58px}
+.goal i .bk{width:27px;height:27px;fill:none;stroke:currentColor;stroke-width:2.2}
+.bm{display:grid;place-items:center;width:36px;height:36px;margin:-18px 0 0 -18px;position:relative}
+.bm i{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;background:var(--bg);color:var(--rest);border:1.5px solid var(--rest)}
+.bm svg{width:15px;height:15px;stroke-width:2.2}
+.bm.near i{width:32px;height:32px;border-radius:9px;background:var(--rest);color:var(--bg);border:2px solid var(--bg);box-shadow:0 1px 4px #0005}
+.bm.near svg{width:21px;height:21px}
+.bm b{position:absolute;right:-5px;top:-5px;min-width:18px;height:18px;border-radius:9px;background:var(--ink);color:var(--bg);font-size:11.5px;line-height:18px;text-align:center}
+.bm.tiny:not(.near) i{width:10px;height:10px;border-radius:3px}
+.bm.tiny:not(.near) svg{display:none}
 .mk.sel i{outline:4px solid color-mix(in srgb,var(--c) 45%,transparent)}
 .mk b{position:absolute;top:39px;left:50%;transform:translateX(-50%);width:max-content;max-width:118px;text-align:center;font-size:11.5px;line-height:1.12;font-weight:600;color:var(--ink);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg),0 0 3px var(--bg);pointer-events:none}
 .st{display:grid;place-items:center;width:44px;height:44px;margin:-22px 0 0 -22px}
@@ -91,10 +100,9 @@ ul,ol{list-style:none}
 #ctrl svg{width:23px;height:23px}
 #gps.on{background:var(--ep);color:var(--bg)}
 
-#pause{position:fixed;z-index:1000;left:12px;bottom:calc(var(--nav) + var(--sheet,42dvh) + 12px);min-height:46px;border:0;border-radius:99px;background:var(--bg);box-shadow:0 1px 6px #0004;padding:0 18px 0 13px;font-weight:600;display:flex;align-items:center;gap:8px;transition:bottom .22s ease-out}
-#pause svg{width:23px;height:23px}
-#pause.on{background:var(--rest);color:var(--bg)}
-#flash{position:fixed;z-index:1000;right:12px;left:128px;bottom:calc(var(--nav) + var(--sheet,42dvh) + 12px);background:var(--bg);border-radius:14px;box-shadow:0 2px 14px #0005,inset 0 0 0 2px var(--near);display:flex;align-items:center;animation:rein .35s ease-out}
+#ctrl #pause.on,#ctrl #wc.on{background:var(--rest);color:var(--bg)}
+@media (max-height:640px){#ctrl{gap:6px}#ctrl button{height:40px}}
+#flash{position:fixed;z-index:1000;right:68px;left:12px;bottom:calc(var(--nav) + var(--sheet,42dvh) + 12px);background:var(--bg);border-radius:14px;box-shadow:0 2px 14px #0005,inset 0 0 0 2px var(--near);display:flex;align-items:center;animation:rein .35s ease-out}
 #flash[hidden]{display:none}
 #flash .fl{flex:1;min-width:0;border:0;background:none;text-align:left;padding:8px 0 9px 14px;line-height:1.25}
 #flash small,#flash span{display:block;font-size:13px;color:var(--ink2)}
@@ -110,6 +118,11 @@ ul,ol{list-style:none}
 /* Bogen unten */
 #sheet{position:fixed;z-index:1001;left:0;right:0;bottom:var(--nav);height:var(--sheet,46dvh);background:var(--bg);border-radius:18px 18px 0 0;box-shadow:0 -2px 14px #0003;display:flex;flex-direction:column;transition:height .22s ease-out}
 #sheet.drag{transition:none}
+/* Ganz ausgeblendet: nur der Griff bleibt ueber der Leiste stehen */
+#sheet.zu{background:none;box-shadow:none;pointer-events:none}
+#sheet.zu>:not(#grip){visibility:hidden}
+#sheet.zu #grip{width:96px;margin:0 auto;pointer-events:auto}
+#sheet.zu #grip span{width:60px;height:8px;background:var(--ink);box-shadow:0 0 0 2px var(--bg)}
 #grip{flex:none;border:0;background:none;height:28px;width:100%;display:grid;place-items:center;touch-action:none}
 #grip span{width:42px;height:5px;border-radius:9px;background:var(--rule)}
 #body{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 16px 20px;outline:0}
@@ -225,10 +238,9 @@ label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
 
 @media (min-width:800px){
   #sheet{left:12px;right:auto;top:12px;bottom:82px;width:390px;height:auto!important;border-radius:16px}
-  #grip{visibility:hidden;height:14px}
+  #sheet.zu{top:auto;height:28px!important}
   #tabs{left:12px;right:auto;bottom:12px;width:390px;height:62px;border:0;border-radius:16px;box-shadow:0 2px 14px #0003;padding:0}
   #top{left:416px}
-  #pause{left:416px;bottom:16px}
-  #flash{left:560px;right:auto;width:340px;bottom:16px}
+  #flash{left:416px;right:auto;width:340px;bottom:16px}
 }
-@media (prefers-reduced-motion:reduce){#sheet,#pause{transition:none}#flash,.mk.hot::before{animation:none}}
+@media (prefers-reduced-motion:reduce){#sheet{transition:none}#flash,.mk.hot::before{animation:none}}
