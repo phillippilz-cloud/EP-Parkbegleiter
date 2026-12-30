@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.themeparks.wiki; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.themeparks.wiki https://api.open-meteo.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
 <title>Parkbegleiter</title>
@@ -20,8 +20,8 @@
 <main id="map" aria-label="Parkkarte"></main>
 
 <div id="top">
-  <button id="status" type="button" data-act="settings"></button>
-  <p id="src">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, live: <a href="https://themeparks.wiki">themeparks.wiki</a></p>
+  <div id="head"><button id="status" type="button" data-act="settings"></button><button id="wx" type="button" data-act="wx" hidden></button></div>
+  <p id="src">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, live: <a href="https://themeparks.wiki">themeparks.wiki</a>, <a href="https://open-meteo.com/">Open-Meteo</a></p>
 </div>
 
 <div id="ctrl">
@@ -46,6 +46,7 @@
 
 <nav id="tabs" aria-label="Hauptbereiche">
   <button type="button" data-tab="now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>Jetzt</button>
+  <button type="button" data-tab="trip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h10M10 12h10M10 18h10"/><circle cx="5" cy="6" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="5" cy="18" r="1.6"/></svg>Plan</button>
   <button type="button" data-tab="rides"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></svg>Attraktionen</button>
   <button type="button" data-tab="shows"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>Shows</button>
   <button type="button" data-tab="lines"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3.5" width="14" height="13" rx="3"/><path d="M5 11h14M8 20.5l2-4M16 20.5l-2-4M9 14h.01M15 14h.01"/></svg>Bahnen</button>

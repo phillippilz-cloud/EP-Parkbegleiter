@@ -2,7 +2,7 @@
   color-scheme:light;
   --bg:#fff;--bg2:#f1f4f3;--ink:#16211e;--ink2:#55635f;--rule:#dce3e1;
   --near:#0f7a57;--ep:#1f5fd0;--pb:#b4510a;--mb:#7a3fc4;--far:#5a6662;--rest:#9c2f56;--off:#a9b2af;
-  --gold:#f2b61c;--warn:#a8401c;--warnbg:#fdeee6;--accent:#0f5c45;--onaccent:#fff;
+  --gold:#f2b61c;--wsun:#b97a00;--wsnow:#3a7ca5;--warn:#a8401c;--warnbg:#fdeee6;--accent:#0f5c45;--onaccent:#fff;
   --m-out:#e4e8e3;--m-park:#f4f3ec;--m-water:#a9d3e6;--m-green:#cfe3c3;--m-build:#d9d5ca;--m-path:#fff;--m-track:#98a09d;--m-road:#fff;
   --a-l:62%;--a-s:58%;--a-o:.17;--a-t:28%;
   --nav:calc(58px + env(safe-area-inset-bottom,0px));
@@ -12,7 +12,7 @@
   color-scheme:dark;
   --bg:#17201e;--bg2:#222d2a;--ink:#eaf0ee;--ink2:#a3b1ac;--rule:#33403c;
   --near:#35b186;--ep:#6c9cf5;--pb:#ea8b43;--mb:#b189ee;--far:#8b9894;--rest:#ef8fb0;--off:#55625e;
-  --warn:#f3a37f;--warnbg:#3b2720;--accent:#35b186;--onaccent:#08231a;
+  --wsun:#f2b61c;--wsnow:#9ad0f0;--warn:#f3a37f;--warnbg:#3b2720;--accent:#35b186;--onaccent:#08231a;
   --m-out:#101715;--m-park:#1f2a27;--m-water:#1d4358;--m-green:#24392c;--m-build:#35413d;--m-path:#46534f;--m-track:#73807c;--m-road:#2b3633;
   --a-l:55%;--a-s:45%;--a-o:.16;--a-t:78%;
 }
@@ -92,6 +92,16 @@ ul,ol{list-style:none}
 #status strong{display:block;font-size:15px}
 #status span{color:var(--ink2)}
 #status .bad{color:var(--warn)}
+#head{display:flex;gap:8px;align-items:stretch}
+#status{min-width:0}
+#wx{flex:none;pointer-events:auto;border:0;border-radius:12px;background:var(--bg);padding:6px 11px;box-shadow:0 1px 6px #0003;font-size:12.5px;line-height:1.25;text-align:left;white-space:nowrap;color:var(--ink2)}
+#wx[hidden]{display:none}
+#wx strong{display:flex;align-items:center;gap:5px;font-size:15px;color:var(--ink)}
+.wi{flex:none;width:21px;height:21px;fill:none;stroke:var(--ink2);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.wi.sun,.wi.part{stroke:var(--wsun)}.wi.rain,.wi.drop{stroke:var(--ep)}.wi.snow,.wi.ice{stroke:var(--wsnow)}.wi.storm{stroke:var(--warn)}
+.nw{display:flex;align-items:center;gap:3px}.tz .nw .wi{width:21px;height:21px}
+.wxl{display:flex;align-items:center;gap:8px;width:100%;margin-top:10px;padding:10px 0 0;border:0;border-top:1px solid var(--rule);background:none;color:var(--ink);font-size:14.5px;text-align:left;min-height:44px}
+.wxr{gap:12px;min-height:56px}.wxr>b{width:44px;font-variant-numeric:tabular-nums;font-size:15px}.wxr .wi{width:27px;height:27px}
 #src{font-size:10.5px;color:var(--ink2);padding:3px 6px;text-shadow:0 0 3px var(--m-out)}
 #src a{color:inherit;pointer-events:auto}
 #ctrl{position:fixed;z-index:1000;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));display:grid;gap:8px}
@@ -133,7 +143,7 @@ ul,ol{list-style:none}
 .chips{display:flex;gap:7px;overflow-x:auto;padding:8px 16px 2px;margin:0 -16px;scrollbar-width:none}
 .chip{flex:none;min-height:40px;border:1px solid var(--rule);border-radius:99px;background:none;padding:0 14px;font-size:14.5px}
 .chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
-#tabs{position:fixed;z-index:1002;left:0;right:0;bottom:0;height:var(--nav);padding-bottom:env(safe-area-inset-bottom,0px);display:grid;grid-template-columns:repeat(4,1fr);background:var(--bg);border-top:1px solid var(--rule)}
+#tabs{position:fixed;z-index:1002;left:0;right:0;bottom:0;height:var(--nav);padding-bottom:env(safe-area-inset-bottom,0px);display:grid;grid-template-columns:.8fr .8fr 1.35fr 1fr 1fr;background:var(--bg);border-top:1px solid var(--rule)}
 #tabs button{border:0;background:none;color:var(--ink2);font-size:12px;font-weight:600;display:grid;place-items:center;align-content:center;gap:2px}
 #tabs svg{width:23px;height:23px}
 #tabs [aria-current]{color:var(--accent)}
@@ -182,6 +192,20 @@ h3{font-size:14px;color:var(--ink2);font-weight:600;margin:20px 0 4px}
 .pl2 svg{color:var(--rest)}
 .imp{display:flex;gap:8px}
 .imp input{flex:1}
+/* Tagesplan */
+.nr{position:absolute;top:-3px;right:-3px;min-width:17px;height:17px;padding:0 4px;border-radius:99px;background:var(--ink);color:var(--bg);border:1.5px solid var(--bg);font-weight:700;font-size:10.5px;line-height:14px;font-variant-numeric:tabular-nums;text-align:center;text-decoration:none;z-index:1}
+.mk.tiny .nr{top:1px;right:1px}
+.nr.zu{background:var(--warn)}
+.sh{position:relative}.sh .nr{top:3px;right:-1px}
+.goal .nr{top:-7px;right:-4px;min-width:22px;height:22px;font-size:13px;line-height:19px}
+.parts{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--ink2);font-size:14px}.parts b{color:var(--ink);font-weight:600;white-space:nowrap}
+.trip{list-style:none;margin:8px 0 0;padding:0}
+.tz{flex:none;width:50px;display:grid;justify-items:start;gap:4px;font-variant-numeric:tabular-nums;font-size:15px}
+.tz .num{margin:0;width:26px;height:22px}.tz .num.st{background:var(--ink)}.tz svg{width:18px;height:18px}
+.row.ov .tx strong,.row.ov .tz b{color:var(--warn)}.row.ov .num.st{background:var(--warn)}
+.gap{padding:6px 0 6px 56px;color:var(--ink2);font-size:13.5px;border-bottom:1px solid var(--rule)}
+.cut{margin-top:10px;padding:8px 12px;border-radius:9px;background:var(--warnbg);color:var(--warn);font-weight:600;font-size:14.5px}
+.mv{width:40px;margin-left:-4px}.mv:disabled{opacity:.25}
 .vlt{font-weight:600;color:var(--ink)}
 .hid li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--rule)}
 .hid .btn{flex:none;font-size:14.5px}
@@ -241,7 +265,7 @@ label.sw{display:flex;align-items:center;justify-content:space-between;gap:14px;
 label.sw.tight{margin-top:0;min-height:44px}
 label.sw small{display:block;font-weight:400;color:var(--ink2)}
 label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
-#imp,#kid,#ageA,#ageB,#vlr,#vla,#vlb{width:100%;min-width:0;height:44px;border:1px solid var(--rule);border-radius:11px;background:var(--bg2);padding:0 12px}
+#imp,#kid,#ageA,#ageB,#vlr,#vla,#vlb,#pa,#pm{width:100%;min-width:0;height:44px;border:1px solid var(--rule);border-radius:11px;background:var(--bg2);padding:0 12px}
 
 @media (min-width:800px){
   #sheet{left:12px;right:auto;top:12px;bottom:82px;width:390px;height:auto!important;border-radius:16px}
