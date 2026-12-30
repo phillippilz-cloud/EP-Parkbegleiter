@@ -355,18 +355,23 @@ const REST_EARLY = 10, REST_LATE = 30; // eine Pause darf so viele Minuten frueh
 const tour = () => TOUR ||= planTour(S.ord, new Map());
 const LAST_MIN = 25; // wer spaeter als so viele Minuten vor Parkschluss ankommt, riskiert die Fahrt
 const AREA_AGAIN = 12; // so viele Minuten Umweg ist es wert, nicht noch einmal in einen Bereich zurueckzukommen
-/* Wie gut ist ein Tag? Kleiner ist besser. Zu spaet gekommene Fahrten, geplatzte Termine, Dauer und Fussweg, dazu die Lage von Essen ohne feste Uhrzeit */
+const SLACK_WORTH = .3; // Reserve vor einer Show ist etwas wert: lieber dort Luft als in Schlangen
+const lateFee = x => x.k === "eat" ? 1500 : S.wish[x.id] === 2 ? 4000 : 1000;
+/* Wie gut ist ein Tag? Kleiner ist besser. Zu spaet gekommene Fahrten, geplatzte Termine, Dauer und Fussweg, dazu die Lage von Essen ohne feste Uhrzeit.
+   Was am Ende nicht mehr in den Tag passt, zaehlt nur als verpasst, nicht mit Dauer und Weg. suche.js rechnet genauso: Regeln immer an beiden Stellen aendern */
 function tourCost(T) {
-  let c = T.miss.length * 9000 + T.total + T.walk * .3, last = "";
-  const been = new Set(); for (const x of T.items) { const a = x.x?.area; if (a && a !== last) { if (been.has(a)) c += AREA_AGAIN; been.add(a); last = a; } } // Themenbereiche moeglichst am Stueck
-  T.items.forEach((x, i) => {
-    if (x.k === "ride") c += x.over ? S.wish[x.id] === 2 ? 4000 : 1000 : Math.max(0, x.arr - T.h.c + LAST_MIN) * (S.wish[x.id] === 2 ? 100 : 4);
-    else if (x.k === "show") { if (x.arr > x.s - SHOW_BUFFER + 1) c += 60; }
+  let z = T.items.length; while (z && (T.items[z - 1].k === "ride" || isFlex(T.items[z - 1]))) z--;
+  const f = T.items.slice(z).findIndex(x => x.over), it = f < 0 ? T.items : T.items.slice(0, z + f);
+  let c = T.miss.length * 9000 + (f < 0 ? T.end : it.at(-1)?.e ?? T.t1) - T.t1 + it.reduce((a, x) => a + (x.tr?.t || 0), 0) * .3 + T.items.slice(it.length).reduce((a, x) => a + lateFee(x), 0), last = "";
+  const been = new Set(); for (const x of it) { const a = x.x?.area; if (a && a !== last) { if (been.has(a)) c += AREA_AGAIN; been.add(a); last = a; } } // Themenbereiche moeglichst am Stueck
+  it.forEach((x, i) => {
+    if (x.k === "ride") c += x.over ? lateFee(x) : Math.max(0, x.arr - T.h.c + LAST_MIN) * (S.wish[x.id] === 2 ? 100 : 4);
+    else if (x.k === "show") c += (x.arr > x.s - SHOW_BUFFER + 1 ? 60 : 0) - x.slack * SLACK_WORTH;
     else if (x.k === "eat" && x.p.at) c += Math.max(0, x.lateBy - 1) * 20;
     else if (x.k === "eat") {
       const big = x.p.min >= 40 || x.x?.art === "R", win = big ? [[705, 840], [1050, 1110]] : [[750, 1050]]; // Mahlzeit mittags oder abends, Snack dazwischen
-      c += Math.min(...win.map(([a, b]) => Math.max(0, a - x.s, x.s - b))) * .4 + (x.e > T.h.c ? 1500 : 0) + (i && i === T.items.length - 1 ? 10 : 0);
-      for (const y of T.items) if (y !== x && y.k === "eat") c += Math.max(0, 90 - (y.s >= x.s ? y.s - x.e : x.s - y.e)) * .5; // Abstand zum anderen Essen
+      c += Math.min(...win.map(([a, b]) => Math.max(0, a - x.s, x.s - b))) * .4 + (x.over ? lateFee(x) : 0) + (i && i === T.items.length - 1 ? 10 : 0);
+      for (const y of it) if (y !== x && y.k === "eat") c += Math.max(0, 90 - (y.s >= x.s ? y.s - x.e : x.s - y.e)) * .5; // Abstand zum anderen Essen
     }
   });
   return c;
@@ -423,95 +428,46 @@ function simulate(order, memo) {
   const sum = fn => items.reduce((a, x) => a + fn(x), 0), walk = sum(x => x.tr?.t || 0), queue = sum(x => x.wait), slack = sum(x => x.slack), rest = sum(x => x.k === "rest" || x.k === "eat" ? x.e - x.s : 0);
   return { items, skip, miss, nr, pre, day, h, t1, end: t, total: t - t1, walk, queue, slack, rest, fun: t - t1 - walk - queue - slack - rest, over: items.filter(x => x.over && x.k === "ride").length };
 }
-/* Schneller Rechenkern fuer die Suche: liefert dieselben Kosten wie tourCost(simulate(order)), aber mit vorab berechneten Wegen und Wartezeiten.
-   Aendert sich eine Regel in simulate oder tourCost, muss sie hier mitgezogen werden. ids = Reihenfolge, order = Liste von Stellen in ids */
-function fastCost(ids, memo) {
+/* Der Tag in Zahlen fuer suche.js: Wege zwischen allen Orten, Wartezeit je Minute, Termine. ids = Fahrten und Essen, die in der Reihenfolge stehen */
+function planInst(ids) {
   const n = now(), pre = ahead(), day = tourDay(), h = hours(day) || { o: 660, c: 1140 }, today = day === n.d, X = [], areas = {};
   const nd = x => x ? X.push(x) - 1 : -1, ar = a => a ? areas[a] ||= Object.keys(areas).length + 1 : 0, wait = (r, m) => pre ? typ(r, m) ?? NO_LIVE_WAIT : waitAt(r, m);
   nd(today ? me() : { ll: P.start.ll, node: P.start.node, off: 0 });
   let t0 = pre ? h.o : n.m; if (S.brk && !pre) t0 += Math.max(0, (S.brk.min || 0) - (n.m - S.brk.m));
-  const M0 = Math.floor(t0), it = ids.map(id => {
-    const r = RIDE[id]; if (r) return { nd: nd(r), ar: ar(r.area), st: RIDE_MIN, w: Float64Array.from({ length: 1500 }, (_, i) => wait(r, M0 + i)), over: S.wish[id] === 2 ? 4000 : 1000 };
-    const p = S.rest.find(p => p.id === id), f = FOOD[p.f]; return { nd: nd(f), ar: ar(f?.area), st: p.min, meal: 1, big: p.min >= 40 || f?.art === "R" };
+  const M0 = Math.floor(t0), len = Math.max(60, h.c + 420 - M0), items = ids.map(id => {
+    const r = RIDE[id]; if (r) return { nd: nd(r), ar: ar(r.area), st: RIDE_MIN, w: Float64Array.from({ length: len }, (_, i) => wait(r, M0 + i)), over: lateFee({ k: "ride", id }) };
+    const p = S.rest.find(p => p.id === id), f = FOOD[p.f]; return { nd: nd(f), ar: ar(f?.area), st: p.min, meal: p.min >= 40 || f?.art === "R" ? 2 : 1, over: lateFee({ k: "eat" }) };
   });
-  const vls = today ? vlAll().map(f => ({ ...f, k: 1, nd: nd(f.show), ar: ar(f.show.area) })) : [], eats = rests(pre).filter(p => p.eat).map(p => { const f = eatFix(p), x = FOOD[p.f]; return { ...f, k: 2, nd: nd(x), ar: ar(x?.area) }; }), ps = pauses(pre), fixd = [...vls, ...eats];
-  const shows = Object.keys(S.plan).filter(id => P.shows[id]).map(id => ({ nd: nd(P.shows[id]), ar: ar(P.shows[id].area), ts: timesOf(id).filter(x => S.plan[id].includes(x.t) && (pre || x.m > n.m)).map(x => ({ m: x.m, e: x.e, cl: fixd.map(f => clash(f, P.shows[id], x)) })) })).filter(s => s.ts.length);
-  const N = X.length, BT = new Float64Array(N * N), QT = new Float64Array(N * N); for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const o = travel(X[i], X[j]); BT[i * N + j] = o.best.t; QT[i * N + j] = o.quick.t; }
-  const Bt = (a, b) => b < 0 ? 0 : BT[a * N + b], Qt = (a, b) => b < 0 ? 0 : QT[a * N + b], F = fixd.length, all = [...fixd, ...shows], A = all.length, L = it.length, SB = SHOW_BUFFER, on = new Uint8Array(A), C = h.c;
-  const ms = new Float64Array(F + L), me_ = new Float64Array(F + L), been = new Uint32Array(Object.keys(areas).length + 1); let run = 0;
-  return (order, lax = 1) => { // lax < 1: statt der Zahl verspaeteter Punkte zaehlt vor allem die Ueberziehung in Minuten, so kommt die Suche leichter von einer Loesung zur naechsten
-    on.fill(1); run++; let t = t0, pos = 0, i = 0, pi = 0, c = 0, walk = 0, la = 0, nm = 0, cnt = 0, tail = false;
-    const step = a => { cnt++; tail = false; if (a && a !== la) { if (been[a] === run) c += AREA_AGAIN; been[a] = run; la = a; } };
-    for (let guard = 0; guard < 300; guard++) {
-      let f = -1, fm = 1e9, fe = 0, sh = -1, sm = 1e9, se = 0;
-      for (let s = F; s < A; s++) if (on[s]) {
-        const y = all[s], w = Qt(pos, y.nd); let g = null, g2 = null;
-        for (const x of y.ts) if (t + w <= x.m + 2) { g2 ||= x; let bad = false; for (let k = 0; k < F; k++) if (on[k] && x.cl[k]) bad = true; if (!bad) { g = x; break; } }
-        g ||= g2; if (!g) { on[s] = 0; c += 9000; } else if (g.m < sm) { sm = g.m; se = g.e; sh = s; }
-      }
-      for (let k = 0; k < F; k++) if (on[k] && all[k].k === 1 && t + Qt(pos, all[k].nd) > all[k].b) { on[k] = 0; c += 9000; }
-      if (sh >= 0) { f = sh; fm = sm; fe = se; }
-      for (let k = 0; k < F; k++) if (on[k] && all[k].m < fm) { f = k; fm = all[k].m; }
-      const y = f >= 0 ? all[f] : null, p = ps[pi]; let way = 0; if (y) { way = Bt(pos, y.nd); if (way > fm - SB - t) way = Qt(pos, y.nd); }
-      let x = null, e = 0, tr = 0, w = 0, late = false, soft = false;
-      if (i < L) {
-        x = it[order[i]]; tr = Bt(pos, x.nd); if (!x.meal) { const m = t + tr - M0, k = Math.min(1498, Math.floor(m)); w = x.w[k] + (x.w[k + 1] - x.w[k]) * (m - k); }
-        e = t + tr + w + x.st; const a = x.nd < 0 ? pos : x.nd; if (sh >= 0 && e + Qt(a, all[sh].nd) > sm - SB) late = true; for (let k = 0; k < F && !late; k++) if (on[k] && e + Qt(a, all[k].nd) > all[k].m - SB) late = true;
-        soft = !!p && e > p.m + REST_LATE;
-      }
-      const due = p && t >= p.m - REST_EARLY, fits = p && (!y || Math.max(t, p.m - REST_LATE) + p.min + Qt(pos, y.nd) <= fm - SB);
-      const what = y?.k === 1 && t >= y.a - way ? 3 : due ? fits ? 2 : 3 : x && !late && !(soft && fits) ? 1 : fits ? 2 : y ? 3 : x ? 1 : 0;
-      if (!what) break;
-      if (what === 1) {
-        i++; walk += tr; step(x.ar); const arr = t + tr; if (x.nd >= 0) pos = x.nd; t = e;
-        if (x.meal) {
-          const d = v => v < 0 ? 0 : v; c += (x.big ? Math.min(d(Math.max(705 - arr, arr - 840)), d(Math.max(1050 - arr, arr - 1110))) : d(Math.max(750 - arr, arr - 1050))) * .4 + (e > C ? 1500 * lax : 0); tail = cnt > 1;
-          for (let k = 0; k < nm; k++) c += Math.max(0, 90 - (arr - me_[k])) * .5 * (ms[k] < 0 ? 1 : 2); ms[nm] = arr; me_[nm++] = e;
-        } else if (arr > C) c += x.over * lax; else if (arr > C - LAST_MIN) c += (arr - C + LAST_MIN) * (x.over > 1000 ? 100 : 4);
-      } else if (what === 2) { t = Math.max(t, p.m - REST_LATE) + p.min; pi++; cnt++; tail = false; }
-      else {
-        const a = t + way; on[f] = 0; walk += way; step(y.ar); if (y.nd >= 0) pos = y.nd;
-        if (y.k === 1) t = Math.max(a, y.a) + VL_STAY;
-        else if (y.k === 2) { const s = Math.max(a, y.a); t = s + y.stay; c += Math.max(0, s - y.a - 1) * 20; for (let k = 0; k < nm; k++) if (ms[k] >= 0) c += Math.max(0, 90 - (s - me_[k])) * .5; ms[nm] = -1; me_[nm++] = t; }
-        else { if (a > fm - SB + 1) c += 60; t = Math.max(fe, fm + 5, a); }
-      }
-    }
-    return c + t - t0 + walk * .3 + (tail ? 10 : 0) + (lax < 1 ? Math.max(0, t - C) * 12 : 0);
-  };
+  const fix = [...(today ? vlAll().map(f => ({ ...f, k: 1, st: VL_STAY, x: f.show })) : []), ...rests(pre).filter(p => p.eat).map(p => { const f = eatFix(p); return { ...f, k: 2, st: f.stay, x: FOOD[p.f] }; })];
+  const shows = Object.keys(S.plan).filter(id => P.shows[id]).map(id => ({ nd: nd(P.shows[id]), ar: ar(P.shows[id].area), ts: timesOf(id).filter(x => S.plan[id].includes(x.t) && (pre || x.m > n.m)).map(x => ({ m: x.m, e: x.e, cl: fix.reduce((a, f, i) => a | (clash(f, P.shows[id], x) ? 1 << i : 0), 0) })) })).filter(s => s.ts.length);
+  const ev = fix.map(f => ({ k: f.k, m: f.m, a: f.a, b: f.b ?? 0, st: f.st, nd: nd(f.x), ar: ar(f.x?.area) })), B = [], Q = []; for (const a of X) for (const b of X) { const o = travel(a, b); B.push(o.best.t); Q.push(o.quick.t); }
+  return { t0, C: h.c, N: X.length, B, Q, items, fix: ev, shows, ps: pauses(pre).map(p => ({ m: p.m, min: p.min })), sb: SHOW_BUFFER, last: LAST_MIN, again: AREA_AGAIN, early: REST_EARLY, lateR: REST_LATE, slack: SLACK_WORTH };
 }
-/* Sucht die Reihenfolge, mit der am meisten (vor allem jedes Muss) in den Tag passt und die am fruehesten fertig ist. Start ist die beste aus eigener,
-   automatischer und nach Themenbereichen sortierter Reihenfolge, dann simuliertes Abkuehlen: anfangs sind auch Verschlechterungen erlaubt, damit die Suche nicht haengen bleibt */
-async function bestOrder(ms) {
-  const memo = new Map(), old = tour(), cost = tourCost, rnd = n => Math.floor(Math.random() * n), own = seqOf(old), n = own.length, idx = new Map(own.map((id, i) => [id, i])); ms ??= Math.min(4000, 400 + n * 110);
+/* Mehrere unabhaengige Suchlaeufe gleichzeitig im Hintergrund. Sind sich nach der Haelfte alle einig, ist schon Schluss. Liefert [] wenn der Browser das nicht kann */
+function searchAll(I, starts, ms, tell) {
+  const W = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1)), ws = [], got = [], half = [];
+  return new Promise(res => {
+    let open = W; const end = () => { clearTimeout(guard); ws.forEach(w => w.terminate()); res(got.filter(Boolean)); }, off = () => { if (!--open) end(); }, guard = setTimeout(end, ms + 4000);
+    try {
+      for (let i = 0; i < W; i++) {
+        const w = new Worker("suche.js"); ws.push(w); let live = true; w.onerror = () => { if (live) { live = false; off(); } };
+        w.onmessage = ({ data: d }) => { got[i] = d; if (d.p >= .5) half[i] ??= d.c; tell(Math.min(...ws.map((_, k) => got[k]?.p ?? 0))); if (d.done) { live = false; off(); } else if (W > 2 && half.filter(c => c != null).length === W && Math.max(...half) - Math.min(...half) < .5) end(); };
+        w.postMessage({ I, starts, seed: i + 1 + Math.floor(Math.random() * 1e6) * W, ms });
+      }
+    } catch { end(); }
+  });
+}
+/* Sucht die Reihenfolge, mit der am meisten (vor allem jedes Muss) in den Tag passt und die am fruehesten fertig ist */
+async function bestOrder(ms, tell = () => {}) {
+  const memo = new Map(), old = tour(), own = seqOf(old), n = own.length, ix = new Map(own.map((id, i) => [id, i])); ms ??= Math.min(5000, 600 + n * 140) * (old.items.some(x => x.over) ? 1.6 : 1); // zu voller Tag: Auswahl ist schwieriger
   const block = o => { const g = new Map(); for (const id of o) { const a = RIDE[id]?.area ?? id; g.set(a, [...(g.get(a) || []), id]); } return [...g.values()].flat(); };
-  await new Promise(r => setTimeout(r)); const auto = seqOf(planTour(null, memo)), fast = fastCost(own, memo), pop = [own, auto, block(own), block(auto)].map(o => { const x = o.map(id => idx.get(id)); return { x, c: fast(x) }; }).sort((a, b) => a.c - b.c);
-  let best = pop[0], cur = best;
-  const move = o => {
-    const x = o.slice(), z = Math.random();
-    if (z < .35) x.splice(rnd(n), 0, ...x.splice(rnd(n), 1));
-    else if (z < .5) { const i = rnd(n), v = x.splice(i, 1)[0]; x.splice(Math.max(0, Math.min(n - 1, i + rnd(9) - 4)), 0, v); }
-    else if (z < .8) { const s = x.splice(rnd(n), 1 + rnd(Math.min(8, n - 1))); if (Math.random() < .4) s.reverse(); x.splice(rnd(x.length + 1), 0, ...s); }
-    else if (z < .9) { let i = rnd(n), j = rnd(n); if (i > j) [i, j] = [j, i]; x.splice(i, 0, ...x.splice(i, j - i + 1).reverse()); }
-    else { const i = rnd(n), j = rnd(n); [x[i], x[j]] = [x[j], x[i]]; }
-    return x;
-  };
-  let used = 0, round = 0, lax = 1; const rounds = 6;
-  if (n > 1) while (used < ms) {
-    const t0 = performance.now(); let dt = 0;
-    while (dt < 40) {
-      const f = Math.min(.999, (used + dt) / ms) * rounds % 1, T = 60 * .006 ** f, q = f < .55 ? .06 : 1; if (q !== lax) { lax = q; cur = { x: cur.x, c: fast(cur.x, lax) }; }
-      for (let k = 0; k < 50; k++) { const x = move(cur.x), c = fast(x, lax); if (c < cur.c || Math.random() < Math.exp((cur.c - c) / T)) { cur = { x, c }; if (lax === 1 && c < best.c - .01) best = cur; } }
-      dt = performance.now() - t0;
-    }
-    used += dt; const q = Math.floor(used / ms * rounds); if (q !== round) { round = q; lax = 1; cur = pop[q % pop.length]; } // jede Runde startet woanders, damit nicht alle in derselben Loesung landen
-    await new Promise(r => setTimeout(r));
+  await new Promise(r => setTimeout(r)); const auto = seqOf(planTour(null, memo)), I = planInst(own), K = planer(I), starts = [own, block(auto), auto, block(own)].map(o => o.map(id => ix.get(id)));
+  const got = n > 1 ? await searchAll(I, starts, ms, tell) : [];
+  if (n > 1 && !got.length) { // ohne Hintergrund-Rechnen: hier in kleinen Haeppchen
+    const s = K.search(starts, Math.floor(Math.random() * 1e9)); let used = 0; while (used < ms) { const t = performance.now(); let d = 0; while (d < 40) { s.step(Math.min(1, (used + d) / ms), 200); d = performance.now() - t; } used += d; tell(used / ms); await new Promise(r => setTimeout(r)); } got.push(s.best);
   }
-  for (let better = true; better;) { // letzter Schliff: einzelne Punkte verschieben
-    better = false;
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { if (i === j) continue; const x = best.x.slice(); x.splice(j, 0, ...x.splice(i, 1)); const c = fast(x); if (c < best.c - .01) { best = { x, c }; better = true; } }
-  }
-  const T = simulate(best.x.map(i => own[i]), memo), c = cost(T);
-  return { T, c, ids: seqOf(T), old, win: cost(old) - c };
+  const best = [...starts.map(o => ({ o, c: K.cost(o) })), ...got].reduce((a, b) => b.c < a.c - .01 ? b : a), T = simulate(K.polish(best.o).map(i => own[i]), memo), c = tourCost(T);
+  return { T, c, ids: seqOf(T), old, win: tourCost(old) - c };
 }
 const badge = x => { const o = !S.brk && tour().nr.get(x); return o ? `<u class="nr ${o.over ? "zu" : ""}">${o.n}</u>` : ""; };
 const dur = m => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60), r = m % 60; return h ? `${h} Std${r ? ` ${r} Min` : ""}` : `${r} Min`; };
@@ -1162,12 +1118,12 @@ document.addEventListener("click", e => {
   }
   else if (act === "best") {
     if (searching) return; searching = true; b.disabled = true; b.textContent = "Suche läuft …"; const key = () => JSON.stringify([S.wish, S.done, S.hide, S.plan, S.vl, S.rest, S.ord, S.tday, S.set]), k = key(), o = S.ord;
-    bestOrder().then(r => {
+    bestOrder(null, p => { const x = $('#body [data-act=best]'); if (x && searching) x.textContent = `Suche läuft … ${Math.round(p * 100)} %`; }).then(r => {
       searching = false; const a = r.old, z = r.T; update(); if (key() !== k) return toast("Du hast währenddessen etwas geändert. Bitte noch einmal suchen.");
-      if (r.win < 2) return toast("Eine bessere Reihenfolge habe ich nicht gefunden.");
+      if (r.win < 2) return toast("Deine Reihenfolge ist schon die beste, die ich finde.");
       S.ord = [...r.ids, ...a.skip.map(x => x.id)]; save(); update();
       const late = T => T.items.filter(x => x.over).length, w = late(a) - late(z);
-      toast(`Neue Reihenfolge: ${[w > 0 && `${w} ${w === 1 ? "Punkt passt" : "Punkte passen"} mehr in den Tag`, a.total - z.total >= 2 && `${dur(a.total - z.total)} kürzer`].filter(Boolean).join(", ") || "weniger hin und her oder Wichtiges zuerst"}.`, "Rückgängig", () => { S.ord = o; save(); update(); });
+      toast(`Neue Reihenfolge: ${[w > 0 && `${w} ${w === 1 ? "Punkt passt" : "Punkte passen"} mehr in den Tag`, a.total - z.total >= 2 && `${dur(a.total - z.total)} kürzer`, a.walk - z.walk >= 2 && `${dur(a.walk - z.walk)} weniger Weg`, a.queue - z.queue >= 2 && `${dur(a.queue - z.queue)} weniger anstehen`].filter(Boolean).slice(0, 2).join(", ") || "weniger hin und her oder Wichtiges zuerst"}.`, "Rückgängig", () => { S.ord = o; save(); update(); });
     });
   }
   else if (act === "auto") { const o = S.ord; S.ord = null; save(); update(); toast("Wieder automatisch geordnet.", "Rückgängig", () => { S.ord = o; save(); update(); }); }
