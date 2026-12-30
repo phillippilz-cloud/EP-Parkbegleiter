@@ -14,7 +14,7 @@ const RIDE = Object.fromEntries(P.rides.map(r => [r.id, r]));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 /* ---------- Zustand ---------- */
-const DEF = { ord: null, rest: [], tday: "", vl: {}, hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
+const DEF = { nx: {}, ord: null, rest: [], tday: "", vl: {}, hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } };
 const S = { ...DEF, ...load("pb-state", {}) }; S.set = { ...DEF.set, ...S.set };
@@ -184,9 +184,12 @@ const fixes = () => isOpen() ? [nextShow(), ...vlAll()].filter(Boolean).sort((x,
 const nextFix = () => fixes()[0] || null;
 const due = f => (f.kind === "vl" ? f.a : f.m - SHOW_BUFFER) - trip(f).t; // Zeitpunkt zum Losgehen
 function askVl() { const id = Object.keys(S.vl).find(id => RIDE[id] && S.vl[id].d === now().d && !S.done[id] && mins(S.vl[id].b) < now().m); return id && { id, ...S.vl[id] }; }
+/* Heute schon vergangene Uhrzeit, die fuer den naechsten Besuchstag vorgemerkt ist: S.nx["Show@Zeit"] = Tag des Vormerkens */
+const isNx = (id, t) => S.nx[id + "@" + t] === now().d;
+const nxOnly = id => (S.plan[id] || []).filter(t => isNx(id, t));
 function askSeen() {
   const m = now().m;
-  for (const id in S.plan) { const x = timesOf(id).filter(t => S.plan[id].includes(t.t)), p = x.filter(t => t.m + 5 <= m).at(-1); if (p && P.shows[id] && x.some(t => t.m > m)) return { id, t: p.t }; }
+  for (const id in S.plan) { const x = timesOf(id).filter(t => S.plan[id].includes(t.t)), p = x.filter(t => t.m + 5 <= m && !isNx(id, t.t)).at(-1); if (p && P.shows[id] && x.some(t => t.m > m)) return { id, t: p.t }; }
   return null;
 }
 const spont = () => !isOpen() ? [] : P.rides.filter(r => !S.hide[r.id] && !S.wish[r.id] && !S.done[r.id] && !unfit(r) && stat(r).s === "open" && stat(r).w != null && stat(r).w <= 10 && travelTo(r).walk.t <= NEAR_MIN).sort((a, b) => stat(a).w + travelTo(a).walk.t - stat(b).w - travelTo(b).walk.t);
@@ -576,7 +579,7 @@ function vBreak() {
 }
 function vPlace(id) {
   const f = FOOD[id], s = fstat(f), rb = routeBlock(f, f.name);
-  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}<div class="btns">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: f };
+  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}<div class="acts">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: f };
 }
 function vWc(id) {
   const ws = nearWc(), w = ws.find(x => x.i === +id) || (id != null && id !== "" ? { ...P.wc[id], i: +id, name: "Toilette", wc: 1, m: walkM(me(), P.wc[id]) } : ws[0]), o = { mode: "walk", m: w.m, t: walkMin(w.m) }, rest = ws.filter(x => x.i !== w.i).slice(0, 3);
@@ -672,19 +675,51 @@ function vRides() {
 }
 const expanded = new Set();
 function showCard(id, head = true) {
-  const s = P.shows[id], ts = timesOf(id), m = now().m, op = isOpen(), t = travelTo({ ...s, id }).best, nx = ts.find(x => x.m > m), left = ts.filter(x => !op || x.m > m), all = !head || expanded.has(id) || left.length < 7, vis = left.filter((x, i) => all || i < 5 || S.plan[id]?.includes(x.t)), more = left.length - vis.length;
-  return `<div class="show">${head ? `<button type="button" class="hd" data-act="show" data-id="${id}"><strong>${esc(s.name)}</strong><small class="muted">${esc(s.ort)} · ${viaTxt(t)}${op && nx && m + t.t > nx.m ? ` · ${nx.t} schaffst du nicht mehr` : ""}</small></button>` : ""}<div class="times">${vis.map(x => `<button type="button" class="time" data-act="plan" data-id="${id}" data-t="${x.t}" aria-pressed="${!!S.plan[id]?.includes(x.t)}">${x.t}</button>`).join("")}${more ? `<button type="button" class="time" data-act="more" data-id="${id}" aria-label="${more} weitere Zeiten zeigen">+${more}</button>` : ""}${vis.length ? "" : `<span class="muted">Heute vorbei</span>`}</div></div>`;
+  const s = P.shows[id], ts = timesOf(id), m = now().m, op = isOpen(), t = travelTo({ ...s, id }).best, nx = ts.find(x => x.m > m), past = x => op && x.m <= m, on = x => !!S.plan[id]?.includes(x.t), left = ts.filter(x => !past(x));
+  const all = !head || expanded.has(id) || ts.length < 8, few = left.length ? left : ts, vis = all ? ts : ts.filter(x => on(x) || few.indexOf(x) > -1 && few.indexOf(x) < 5), more = ts.length - vis.length;
+  return `<div class="show">${head ? `<button type="button" class="hd" data-act="show" data-id="${id}"><strong>${esc(s.name)}</strong><small class="muted">${esc(s.ort)} · ${viaTxt(t)}${op && nx && m + t.t > nx.m ? ` · ${nx.t} schaffst du nicht mehr` : ""}${left.length ? "" : " · heute vorbei"}</small></button>` : left.length ? "" : `<p class="muted" style="margin:6px 0">Heute vorbei</p>`}<div class="times">${vis.map(x => `<button type="button" class="time${past(x) ? " past" : ""}" data-act="plan" data-id="${id}" data-t="${x.t}" aria-pressed="${on(x)}"${past(x) ? ` aria-label="${x.t}, heute vorbei, für den nächsten Tag vormerken"` : ""}>${x.t}</button>`).join("")}${more ? `<button type="button" class="time" data-act="more" data-id="${id}" aria-label="${more} weitere Zeiten zeigen">+${more}</button>` : ""}</div></div>`;
 }
 const preview = () => timesToday() || S.set.demo ? "" : `<div class="alert">Für heute liegen keine Showzeiten vor. Du siehst die Zeiten vom ${P.vorschau.datum.slice(8)}.${P.vorschau.datum.slice(5, 7)}. als Vorschau, sie können abweichen.</div>`;
 function vShows() {
   const m = now().m, op = isOpen(), nx = id => { const p = timesOf(id).find(t => S.plan[id]?.includes(t.t) && (!op || t.m > m))?.m; return p ? p - 2000 : op ? timesOf(id).find(t => t.m > m)?.m ?? 5000 : timesOf(id)[0].m; };
-  return { h: preview() + `<p class="muted">Tippe alle Uhrzeiten an, die für euch passen. Die App führt euch zur nächsten und merkt sich die anderen als Ausweichtermin.</p>` + showIds().sort((a, b) => nx(a) - nx(b)).map(id => showCard(id)).join("") };
+  return { h: preview() + `<p class="muted">Tippe alle Uhrzeiten an, die für euch passen. Die App führt euch zur nächsten und merkt sich die anderen als Ausweichtermin.${op ? " Graue Zeiten sind heute vorbei. Antippen merkt sie für den nächsten Tag vor. „+“ zeigt alle Zeiten." : ""}</p>` + showIds().sort((a, b) => nx(a) - nx(b)).map(id => showCard(id)).join("") };
 }
 function vLines() {
   return { h: `<p class="muted">EP-Express und Panoramabahn fahren nur in eine Richtung. Die Reihenfolge unten ist die Fahrtrichtung.</p>` + Object.values(P.lines).map(l => `<section class="line" style="--v:var(--${l.id})"><h2>${l.name}</h2><p class="muted">${S.set[l.id] ? "" : "In den Einstellungen abgeschaltet. "}Ganze Runde ${l.id === "mb" ? "gut 7" : l.loop} Min</p><ol>${stopsOf(l).map(s => { const w = stWait(s); return `<li><button type="button" data-act="station" data-id="${s.id}"><span><strong>${esc(s.name)}</strong> <small class="muted">${mm(walkMin(walkM(me(), s)))} zu Fuß</small></span><span class="muted">${w.closed ? "zu" : w.live ? w.w + " Min warten" : ""}</span></button></li>`; }).join("")}</ol></section>`).join("") };
 }
 const back = '<button type="button" class="back" data-act="back">‹ Zurück</button>';
-const hideBtn = id => `<button type="button" class="btn" data-act="hide" data-id="${id}">${S.hide[id] ? "Wieder einblenden" : "Ausblenden"}</button>`;
+/* Knopf mit Symbol und kurzem Wort darunter */
+const SYM = {
+  star: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.900L3.5 9.700l5.900-.8z", done: "M4.500 12.500l5 5L19.500 7", vl: "M4 6.500h16v3.500a2 2 0 0 0 0 4v3.500H4V14a2 2 0 0 0 0-4zM14 6.500v2M14 11v2M14 15.500v2",
+  hide: "M3 3l18 18M9.900 5.700A9.500 9.500 0 0 1 12 5.500c5 0 8.300 4 9.500 6.500a14 14 0 0 1-2.800 3.700M6.300 7.300A14 14 0 0 0 2.500 12c1.200 2.500 4.500 6.500 9.500 6.500a9.600 9.600 0 0 0 4.500-1.100M9.900 9.900a3 3 0 0 0 4.200 4.200", show: "M2.500 12C3.700 9.500 7 5.500 12 5.500s8.300 4 9.500 6.500c-1.200 2.500-4.500 6.500-9.500 6.500S3.700 14.500 2.500 12zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+};
+const sym = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const actBtn = (act, id, d, word, label, on = null, c = "") => `<button type="button" class="act ${c}${on ? " on" : ""}" data-act="${act}" data-id="${id}" aria-label="${esc(label)}"${on == null ? "" : ` aria-pressed="${on}"`}>${sym(d)}<span>${word}</span></button>`;
+const hideBtn = id => S.hide[id] ? actBtn("hide", id, SYM.show, "Einblenden", "Einblenden") : actBtn("hide", id, SYM.hide, "Ausblenden", "Ausblenden");
+/* Eigene Piktogramme fuer "Mehr Infos" */
+const INF = {
+  h: "M7 3v18M4.500 5.500L7 3l2.500 2.500M4.500 18.500L7 21l2.500-2.500M13 4h7M13 9h4M13 14h7M13 19h4", mx: "M4 4h16M12 20V8M8.500 11.500L12 8l3.500 3.500", age: "M12 11.500a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 20.500c.5-4 3.300-6 7-6s6.500 2 7 6", duo: "M8.500 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM17 13a2.200 2.200 0 1 0 0-4.400 2.200 2.200 0 0 0 0 4.400zM3 20.500v-3.500a5 5 0 0 1 9-3M13.500 20.500v-1.500a3.500 3.500 0 0 1 7 0v1.500",
+  sw: "M11 6.500a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9 21.500v-6H7.500l1.500-6.500h3c0 2 4 2.500 4 5.500 0 1.500-1.500 2-3 2v5", bs: "M4 8h12l-3-3M20 16H8l3 3", sr: "M9 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 21v-5a5 5 0 0 1 9-3M15 17h6M18.500 14.500L21 17l-2.500 2.500",
+  in: "M3.500 11L12 4l8.500 7M6 9.500V20h12V9.500", ia: "M9 11V5.500a1.500 1.500 0 0 1 3 0V11l5.500 1.500c1 .3 1.500 1 1.300 2L18 20.500H9.500L6 15.500c-.7-1.200.8-2.300 1.800-1.400L9 15", vr: "M3 8h18v9h-5.500L13.500 14.500h-3L8.500 17H3zM7 12h1.500M15.500 12H17",
+  t: "M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a7.500 7.500 0 0 1 0 11", H: "M3 20l6.500-11 4 6 2-3L21 20zM9.500 9V3.500l4 1.700-4 1.800", g: "M12 3v13M7 11.500l5 5 5-5M5 20.500h14", e: "M3 4v16M21 4v16M6 12h4M14 12h4M8 9.500l2.500 2.500L8 14.500M16 9.500L13.500 12l2.500 2.500", d: "M19.500 14.500A8 8 0 1 1 9.500 4.500a6.500 6.500 0 0 0 10 10z",
+  l: "M12 7.500a4.500 4.500 0 1 0 0 9 4.500 4.500 0 0 0 0-9zM12 2v2.500M12 19.500V22M2 12h2.500M19.500 12H22M5 5l1.700 1.700M17.300 17.300L19 19M19 5l-1.700 1.700M6.700 17.300L5 19", n: "M4 8c2-2 4-2 6 0s4 2 6 0 3-1.500 4-1M4 13c2-2 4-2 6 0s4 2 6 0 3-1.500 4-1M4 18c2-2 4-2 6 0s4 2 6 0 3-1.500 4-1", f: "M12 21v-9M12 12a3 3 0 1 0-3-3 3 3 0 1 0 3 3zM12 12a3 3 0 1 0 3-3M12 18c2.500 0 4-1.500 4.500-3.500", u: "M12 3v11M12 18.500v.5", w: "M12 3c3.500 4.500 6 7.500 6 11a6 6 0 0 1-12 0c0-3.500 2.500-6.500 6-11z",
+  dt: "M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2.500 2M9.500 2.500h5", m: "M12 21V4M7 9l5-5 5 5M5 21h14", kmh: "M4.500 18a9 9 0 1 1 15 0M12 14l4-5",
+};
+const FXN = { l: ["l", "Lichteffekte"], t: ["t", "Laute Töne"], n: ["n", "Rauch, Nebel"], d: ["d", "Dunkelheit"], h: ["H", "Höhe"], u: ["u", "Überraschungen"], g: ["g", "g-Kräfte"], e: ["e", "Enge Räume"], f: ["f", "Düfte"], w: ["w", "Man wird nass"] };
+function infoBox(r) {
+  const f = r.inf, id = "i" + r.id, on = expanded.has(id); if (!f) return "";
+  const pt = ([k, t, c = ""]) => `<li class="${c}">${sym(INF[k])}<span>${t}</span></li>`, grp = (t, x) => x.length ? `<h4>${t}</h4><ul class="pk">${x.map(pt).join("")}</ul>` : "";
+  const mx = r.max || f.mx, bis = r.bis, rules = [r.min && ["h", `Ab ${r.min} cm`], mx && ["mx", `Bis ${mx} cm`], (r.age || bis) && ["age", r.age && bis ? `${r.age} bis ${bis} Jahre` : bis ? `Bis ${bis} Jahre` : `Ab ${r.age} Jahren`],
+    (f.bc || f.ba) && ["duo", `${[f.bc && `Unter ${f.bc} cm`, f.ba && `unter ${f.ba} Jahren`].filter(Boolean).join(" oder ").replace(/^u/, "U")} nur mit Erwachsenen`],
+    f.sw != null && ["sw", ["Für Schwangere geeignet", "Für Schwangere nicht empfohlen", "Für Schwangere verboten"][f.sw], f.sw ? "no" : ""], f.bs && ["bs", "Baby-Switch: Eltern wechseln sich ab"], f.sr && ["sr", "Single Rider: eigene Schlange für Einzelne"]].filter(Boolean);
+  const fx = [f.in && ["in", "Drinnen"], f.ia && ["ia", "Zum Mitmachen"], f.vr && ["vr", "Mit VR-Brille"], ...[...(f.fx || "")].map(k => FXN[k])].filter(Boolean);
+  const dat = [f.dt && ["dt", `${f.dt} Min Fahrt`], f.m && ["m", `${f.m} m hoch`], f.kmh && ["kmh", `${f.kmh} km/h`], f.g && ["g", `${f.g} g`]].filter(Boolean);
+  if (!rules.length && !fx.length && !dat.length) return "";
+  return `<button type="button" class="mehr" data-act="info" data-id="${r.id}" aria-expanded="${on}" aria-controls="inf">Mehr Infos${sym("M6 9l6 6 6-6")}</button><div id="inf"${on ? "" : " hidden"}>${grp("Wer darf mit?", rules)}${grp("Was euch erwartet", fx)}${grp("Zahlen", dat)}<p class="muted src">Angaben laut Europa-Park vom 30.12.2026. Es gilt die Tafel am Eingang. <a href="https://www.europapark.de/de/freizeitpark/attraktionen/${f.url}" target="_blank" rel="noopener">Seite des Parks öffnen</a></p></div>`;
+}
+/* Freies Foto mit Nachweis, sonst ein Symbol je Art */
+const KSYM = { A: "M2 19c3 0 4-13 8-13s3 9 6 9 3-5 6-5M2 19h20M10 6v13M16 15v4", I: "M4 20v-8a8 8 0 0 1 16 0v8M4 20h16M9 20v-5a3 3 0 0 1 6 0v5", W: "M4 12h16l-2 5H6zM12 12V4l5 5h-5M3 21c1.500-1.300 3-1.300 4.500 0s3 1.300 4.500 0 3-1.300 4.500 0 3 1.300 4.500 0", F: "M12 3v18M4 9c2-4 14-4 16 0zM6 9v5M18 9v5M5 14h2v2H5zM17 14h2v2h-2zM8 21h8", K: "M5 20V8l5-4v16M10 9c5 0 4 10 10 10M5 12h5M5 16h5", X: "M12 2.500v19M4 7l16 10M20 7L4 17M9.500 4L12 6.500 14.500 4M9.500 20L12 17.500l2.500 2.500" };
+const photo = r => r.img ? `<figure class="foto"><img src="bilder/${r.nr}.webp" width="${r.img.w}" height="${r.img.h}" alt="${esc(r.name)}" decoding="async"><figcaption>Foto: <a href="${esc(r.img.src)}" target="_blank" rel="noopener">${esc(r.img.by)}</a>, ${r.img.url ? `<a href="${esc(r.img.url)}" target="_blank" rel="noopener">${esc(r.img.lic)}</a>` : esc(r.img.lic)}, Ausschnitt</figcaption></figure>` : `<div class="foto leer" aria-hidden="true">${sym(KSYM[r.art])}</div>`;
 function setHide(id, on) {
   const o = { wish: S.wish[id], plan: S.plan[id], vl: S.vl[id] }; if (on) { S.hide[id] = 1; delete S.vl[id]; delete S.wish[id]; delete S.plan[id]; } else delete S.hide[id];
   save(); return () => { if (on) delete S.hide[id]; else S.hide[id] = 1; for (const k in o) if (o[k]) S[k][id] = o[k]; save(); update(); };
@@ -699,9 +734,9 @@ function vRide(id) {
   const r = RIDE[id], s = stat(r), rb = routeBlock(r, r.name), w = S.wish[id], d = S.done[id], v = vlOf(id);
   const f = [ART[r.art], `${P.areas[r.area].name}`, r.min && `ab ${r.min} cm`, r.age && `ab ${r.age} Jahren`, r.max && `bis ${r.max} cm`, r.bis && `bis ${r.bis} Jahre`].filter(Boolean);
   const st = s.s === "open" ? s.w != null ? `${s.w} Min Wartezeit` : "Keine Live-Wartezeit" : s.s === "down" ? "Gerade gestört" : s.s === "closed" ? r.winter ? "Im Winter geschlossen" : "Gerade geschlossen" : "Park ist geschlossen";
-  return { h: `${back}<h2>${esc(r.name)}</h2><p class="facts">${f.map(x => `<span>${esc(x)}</span>`).join("")}</p><p><strong>${st}</strong></p>${v ? `<p>Mit VirtualLine reserviert: <strong>${v.a} bis ${v.b} Uhr</strong></p>` : ""}${usual(r)}${r.note && !r.bis ? `<p class="muted">${esc(r.note)}</p>` : ""}${unfit(r) ? `<div class="alert" style="margin-top:8px">${unfit(r)}. Prüfe die Angaben in den Einstellungen oder vor Ort.</div>` : ""}<div class="btns"><button type="button" class="btn ${w ? "on" : ""}" data-act="wish" data-id="${id}">${w === 2 ? "Muss ich fahren" : w ? "Auf der Wunschliste" : "Auf die Wunschliste"}</button><button type="button" class="btn ${d ? "" : "main"}" data-act="done" data-id="${id}">${d ? "Doch nicht erledigt" : "Erledigt"}</button>${r.vl ? `<button type="button" class="btn" data-act="vl" data-id="${id}">${v ? "VirtualLine ändern" : "VirtualLine eintragen"}</button>` : ""}${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: r };
+  return { h: `${back}<h2>${esc(r.name)}</h2>${photo(r)}${r.txt ? `<p class="txt">${esc(r.txt)}</p>` : ""}<p class="facts">${f.map(x => `<span>${esc(x)}</span>`).join("")}</p><p><strong>${st}</strong></p>${v ? `<p>Mit VirtualLine reserviert: <strong>${v.a} bis ${v.b} Uhr</strong></p>` : ""}${usual(r)}${r.note && !r.bis ? `<p class="muted">${esc(r.note)}</p>` : ""}${unfit(r) ? `<div class="alert" style="margin-top:8px">${unfit(r)}. Prüfe die Angaben in den Einstellungen oder vor Ort.</div>` : ""}<div class="acts">${actBtn("wish", id, SYM.star, w === 2 ? "Muss" : "Wunsch", w === 2 ? "Muss ich fahren" : w ? "Auf der Wunschliste" : "Auf die Wunschliste", !!w, "star" + (w === 2 ? " must" : ""))}${actBtn("done", id, SYM.done, "Erledigt", "Erledigt", !!d, "done")}${r.vl ? actBtn("vl", id, SYM.vl, "VirtualLine", v ? "VirtualLine ändern" : "VirtualLine eintragen", !!v) : ""}${hideBtn(id)}</div>${infoBox(r)}${rb.html}`, route: rb.cur, to: r };
 }
-function vShow(id) { const s = P.shows[id], rb = routeBlock(s, s.ort); return { h: `${back}<h2>${esc(s.name)}</h2><p class="facts"><span>${esc(s.ort)}</span><span>${esc(P.areas[s.area].name)}</span></p>${preview()}${showCard(id, false)}<div class="btns">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: s }; }
+function vShow(id) { const s = P.shows[id], rb = routeBlock(s, s.ort); return { h: `${back}<h2>${esc(s.name)}</h2><p class="facts"><span>${esc(s.ort)}</span><span>${esc(P.areas[s.area].name)}</span></p>${s.txt ? `<p class="txt">${esc(s.txt)}</p>` : ""}${preview()}${showCard(id, false)}<div class="acts">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: s }; }
 function vStation(id) {
   const s = P.stations[id], l = P.lines[s.line], w = stWait(s), t = { mode: "walk", m: walkM(me(), s) }; t.t = walkMin(t.m);
   const to = stopsOf(l).filter(x => x !== s).map(x => ({ x, r: ((l.frac[l.order.indexOf(x.id)] - l.frac[l.order.indexOf(id)] + 1) % 1) * l.loop })).sort((a, b) => a.r - b.r);
@@ -776,7 +811,7 @@ function drawSettings() {
   <fieldset><legend>Stand teilen</legend><p class="muted" style="margin-bottom:8px">Bringt andere Handys auf deinen Stand: Wünsche, Besuchtes, Shows, VirtualLine, Reihenfolge, Pausen und Ausgeblendetes. Der Stand dort wird ersetzt.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><div class="imp"><input id="imp" type="text" placeholder="Link von anderen" aria-label="Link mit Stand einfügen" autocomplete="off">${navigator.clipboard?.readText ? `<button type="button" class="btn" data-act="paste">Einfügen</button>` : ""}</div></fieldset>
   <label class="sw"><span>Testmodus<small>Zum Ausprobieren zu Hause, mit ausgedachten Wartezeiten</small></span><input type="checkbox" data-set="demo" ${S.set.demo ? "checked" : ""}></label>
   <fieldset><legend>Ausgeblendet</legend>${hid.length ? `<ul class="hid">${hid.map(k => `<li><span>${esc(nameOf(k))}</span><button type="button" class="btn" data-act="unhide" data-id="${k}" aria-label="${esc(nameOf(k))} einblenden">Einblenden</button></li>`).join("")}</ul>${hid.length > 1 ? `<div class="btns"><button type="button" class="btn" data-act="unhide">Alle ${hid.length} wieder einblenden</button></div>` : ""}` : `<p class="muted">Nichts. Attraktionen, Shows und Lokale blendest du in ihren Details aus.</p>`}</fieldset>
-  <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
+  <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="tut">Einführung ansehen</button><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
 }
 /* Reservierung eintragen, aendern oder entfernen */
 function drawVl(id) {
@@ -835,7 +870,7 @@ function importHash(txt) {
   $("#toast").replaceChildren();
   const one = (x, a, z) => `${x} ${x === 1 ? a : z}`;
   toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet${c(n.vl) ? `, ${c(n.vl)} VirtualLine` : ""}${n.rest.length ? `, ${one(n.rest.length, "Pause", "Pausen")}` : ""}.`, "Übernehmen", () => {
-    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl, ord: S.ord, rest: S.rest }; Object.assign(S, n); save(); update();
+    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl, ord: S.ord, rest: S.rest }; Object.assign(S, n); if (timesToday()) for (const k in S.plan) for (const t of S.plan[k]) if (mins(t) <= now().m) S.nx[k + "@" + t] ||= now().d; save(); update();
     toast("Stand übernommen.", "Rückgängig", () => { Object.assign(S, o); save(); update(); });
   }, 120000);
   return true;
@@ -860,9 +895,11 @@ document.addEventListener("click", e => {
   else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench" || act === "wc" || act === "vls" || act === "wx") open({ k: act, id });
   else if (act === "back") { view = null; routeMode = "best"; update(false); $("#body").scrollTop = mainTop; }
   else if (act === "mode") { routeMode = b.dataset.m; render(true); }
-  else if (act === "plan") { const t = b.dataset.t, x = S.plan[id] || [], n = x.includes(t) ? x.filter(y => y !== t) : [...x, t].sort(); if (n.length) S.plan[id] = n; else delete S.plan[id]; delete S.hide[id]; save(); update(); }
+  else if (act === "plan") { const t = b.dataset.t, x = S.plan[id] || [], add = !x.includes(t), n = add ? [...x, t].sort() : x.filter(y => y !== t), late = add && timesToday() && mins(t) <= now().m;
+    if (n.length) S.plan[id] = n; else delete S.plan[id]; delete S.nx[id + "@" + t]; if (late) S.nx[id + "@" + t] = now().d; delete S.hide[id]; save(); update();
+    if (late) toast(`${t} Uhr ist heute vorbei. Für den nächsten Tag vorgemerkt.`); }
   else if (act === "skip" || act === "seen" || act === "unseen") {
-    const old = S.plan[id], m = now().m, n = act === "seen" ? [] : old.filter(t => act === "skip" ? t !== b.dataset.t : mins(t) > m), nx = n.find(t => mins(t) > m);
+    const old = S.plan[id], m = now().m, n = act === "seen" ? nxOnly(id) : old.filter(t => isNx(id, t) || (act === "skip" ? t !== b.dataset.t : mins(t) > m)), nx = n.find(t => mins(t) > m);
     if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(false);
     toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; save(); update(); });
   }
@@ -903,6 +940,8 @@ document.addEventListener("click", e => {
   else if (act === "restgo") { const p = S.rest.find(p => p.id === id); S.rest = S.rest.map(x => x === p ? { ...x, dn: now().d } : x); S.brk = { d: now().d, m: now().m, mode: "rest", drin: false, pic: "", min: p.min }; save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
   else if (act === "showall") { showAll = !showAll; update(); }
   else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
+  else if (act === "info") { const k = "i" + id; if (!expanded.delete(k)) expanded.add(k); render(); $(".mehr")?.focus({ preventScroll: true }); }
+  else if (act === "tut") { $("#dlg").close(); tutorial(); }
   else if (act === "more") { expanded.add(id); render(); }
   else if (act === "filter") { filter = b.dataset.f; drawChips(); render(false); }
   else if (act === "sort") { const k = Object.keys(SORT); sort = k[(k.indexOf(sort) + 1) % k.length]; drawChips(); render(false); }
@@ -915,7 +954,9 @@ document.addEventListener("click", e => {
   else if (act === "send") navigator.share({ title: "Parkbegleiter", text: "Unser Stand im Europa-Park", url: shareUrl() }).catch(e => { if (e.name !== "AbortError") toast("Teilen klappt hier nicht. Nutze „Link kopieren“."); });
   else if (act === "paste") navigator.clipboard.readText().then(x => { if (importHash(x)) $("#dlg").close(); else { $("#imp").value = ""; $("#imp").placeholder = "Kein Link kopiert"; } }, () => $("#imp").focus());
   else if (act === "share") { const u = shareUrl(); navigator.clipboard?.writeText(u).then(() => { b.textContent = "Kopiert"; }, () => { $("#imp").value = u; $("#imp").select(); }) ?? ($("#imp").value = u); }
-  else if (act === "newday") { const o = { done: S.done, plan: S.plan, vl: S.vl, rest: S.rest }; S.done = {}; S.plan = {}; S.vl = {}; S.rest = S.rest.map(({ dn, ...p }) => p); S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Wunschliste und Pausen bleiben.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
+  else if (act === "newday") { const o = { done: S.done, plan: S.plan, vl: S.vl, rest: S.rest, nx: S.nx }, keep = {};
+    for (const k in S.plan) { const x = S.plan[k].filter(t => S.nx[k + "@" + t]); if (x.length) keep[k] = x; } // vorgemerkte Zeiten bleiben
+    S.done = {}; S.plan = keep; S.vl = {}; S.rest = S.rest.map(({ dn, ...p }) => p); S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Wunschliste und Pausen bleiben.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
 });
 $("#q").addEventListener("input", e => { query = e.target.value; render(false); });
 $("#q").addEventListener("focus", () => { if (!wide()) setSheet(2); });
@@ -934,12 +975,46 @@ addEventListener("resize", () => { setSheet(snap); map.invalidateSize(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 120000);
 setInterval(() => { if (!document.hidden) { TR = {}; update(); } }, 30000);
 
+/* ---------- Einfuehrung ---------- */
+const mini = (n, x, y, d, c = "") => `<b class="tm ${c}" style="left:${x}%;top:${y}%;--d:${d}s">${n}</b>`, fakeAct = (d, w, c = "") => `<span class="act ${c}">${sym(d)}<span>${w}</span></span>`;
+const TUT = [
+  ["Die Karte", "Jeder Kreis ist eine Attraktion. Die Zahl darin ist die Wartezeit in Minuten. Tippe einen Kreis an, um mehr zu sehen.", `<div class="t-map">${mini(5, 22, 58, .2)}${mini(35, 50, 28, .5)}${mini(15, 76, 62, .8, "tap")}</div>`],
+  ["Eure Wünsche", "Tippe bei einer Attraktion auf den Stern: einmal für „Wunsch“, zweimal für „Muss“. Beim dritten Mal ist sie wieder raus.", `<div class="t-star">${sym(SYM.star)}<span class="w1">Wunsch</span><span class="w2">Muss</span></div>`],
+  ["Was machen wir jetzt?", "Unter „Jetzt“ steht euer nächstes Ziel, passend zu Weg, Wartezeit und Shows. Die Karte zeigt, wie ihr hinkommt, zu Fuß oder mit der Bahn.", `<svg class="t-way" viewBox="0 0 260 110"><path class="ln" d="M28 84C80 84 70 34 128 40s50 44 98-10" pathLength="100"/><circle class="me" cx="28" cy="84" r="8"/><path class="fl" d="M226 30V8M226 8h18l-4 6 4 6h-18"/></svg>`],
+  ["Shows", "Tippe alle Uhrzeiten an, die euch passen. Die App führt euch rechtzeitig hin. Graue Zeiten sind heute vorbei, die könnt ihr für den nächsten Tag vormerken.", `<div class="t-times"><span class="time past">12:30</span><span class="time pick">14:00</span><span class="time">15:30</span></div>`],
+  ["Der Plan", "Unter „Plan“ steht der ganze Tag mit Uhrzeiten. Mit den Pfeilen ändert ihr die Reihenfolge, auch Pausen könnt ihr einplanen.", `<ol class="t-plan"><li><b>1</b><span>Erste Fahrt</span></li><li><b>2</b><span class="sw1">Show</span></li><li><b>3</b><span class="sw2">Pause</span></li></ol>`],
+  ["Fertig oder nichts für euch?", "Mit „Erledigt“ hakt ihr eine Attraktion ab, mit „Ausblenden“ verschwindet sie aus Liste und Karte. „Mehr Infos“ zeigt, wer mitfahren darf.", `<div class="t-acts acts">${fakeAct(SYM.star, "Wunsch", "star on")}${fakeAct(SYM.done, "Erledigt", "done pulse")}${fakeAct(SYM.hide, "Ausblenden")}</div>`],
+  ["Unterwegs", "Am Kartenrand findet ihr die nächste Toilette, die Bank für eine Pause und „VL“ für reservierte Zeiten. Mit eurem Standort stimmen die Wege genau. Er bleibt auf diesem Handy.", `<div class="t-side"><b>WC</b><b>${sym("M4.500 5h15v5h-15zM8 10v4M16 10v4M2.500 14h19M5.500 14v5.500M18.500 14v5.500")}</b><b>VL</b><b class="gp">${sym("M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 2v4M12 18v4M2 12h4M18 12h4")}</b></div>`],
+];
+function tutorial(i = 0) {
+  const d = $("#tut"), [t, x, pic] = TUT[i], last = i === TUT.length - 1;
+  d.innerHTML = `<div class="tut-top"><span class="muted">${i + 1} von ${TUT.length}</span><button type="button" class="btn quiet" data-t="x">${last ? "Schließen" : "Überspringen"}</button></div><div class="tut-pic" aria-hidden="true">${pic}</div><h1 id="tut-t" tabindex="-1">${t}</h1><p>${x}</p><div class="dots" aria-hidden="true">${TUT.map((_, k) => `<i${k === i ? ' class="on"' : ""}></i>`).join("")}</div><div class="btns">${last && !S.gps ? `<button type="button" class="btn" data-t="gps">Standort einschalten</button>` : i ? `<button type="button" class="btn" data-t="${i - 1}">Zurück</button>` : ""}<button type="button" class="btn main" data-t="${last ? "x" : i + 1}">${last ? "Los geht’s" : "Weiter"}</button></div>`;
+  if (!d.open) d.showModal(); $("#tut-t").focus();
+}
+$("#tut").addEventListener("click", e => {
+  const k = e.target.closest("[data-t]")?.dataset.t; if (!k) return;
+  if (k === "x" || k === "gps") { localStorage.setItem("pb-tut", "1"); $("#tut").close(); if (k === "gps") startGps(true); } else tutorial(+k);
+});
+$("#tut").addEventListener("close", () => localStorage.setItem("pb-tut", "1"));
+
+/* Fotos nach dem Start in Ruhe fuer offline ablegen */
+async function keepPhotos() {
+  if (!("caches" in window) || navigator.connection?.saveData) return;
+  try {
+    const box = "pbfoto-1"; for (const k of await caches.keys()) if (k.startsWith("pbfoto-") && k !== box) await caches.delete(k);
+    const c = await caches.open(box), u = P.rides.filter(r => r.img).map(r => `bilder/${r.nr}.webp`), have = new Set((await c.keys()).map(q => decodeURI(new URL(q.url).pathname).split("/").pop()));
+    for (const x of u) if (!have.has(x.slice(7))) { const q = await fetch(x); if (q.ok) await c.put(x, q); }
+  } catch { /* ohne Netz: beim naechsten Start weiter */ }
+}
+
 /* ---------- Start ---------- */
 if (S.brk && !MODES.some(m => m[0] === S.brk.mode)) S.brk.mode = "all"; // aelterer Stand
 if (S.brk && (S.brk.d !== now().d || now().m - S.brk.m > 180 || now().m < S.brk.m)) S.brk = null; // alte Pause verfaellt
 theme(); setSheet(1); drawChips(); fitPark(); map.fire("zoomend"); update(false); refresh();
 if (S.gps) startGps(false);
-takeHash();
+const linked = location.hash.length > 1; takeHash();
+if (!linked && !localStorage.getItem("pb-tut")) tutorial(); // beim ersten Start, aber nicht ueber einem geteilten Stand
+setTimeout(keepPhotos, 4000);
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   const had = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) toast("Neue Version geladen.", "Aktualisieren", () => location.reload()); });
