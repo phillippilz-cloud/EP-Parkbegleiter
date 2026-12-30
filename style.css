@@ -214,6 +214,9 @@ h3{font-size:14px;color:var(--ink2);font-weight:600;margin:20px 0 4px}
 .hid .btn{flex:none;font-size:14.5px}
 .btn.slim{margin:8px 0 2px;font-size:14.5px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.min{display:flex;align-items:center;gap:8px}
+label.sw .min{margin:4px 0}
+label.sw .min input{width:76px;height:44px;border:1px solid var(--rule);border-radius:11px;background:var(--bg2);padding:0 12px}
 .two label[hidden]{display:none}
 .two label:not([hidden]){display:flex;align-items:center;gap:8px}
 .times{display:flex;flex-wrap:wrap;gap:7px;padding:2px 0 12px}
