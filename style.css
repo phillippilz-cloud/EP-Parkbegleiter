@@ -110,9 +110,10 @@ ul,ol{list-style:none}
 #ctrl svg{width:23px;height:23px}
 #gps.on{background:var(--ep);color:var(--bg)}
 
-#ctrl #pause.on,#ctrl #wc.on,#ctrl #vl.on{background:var(--rest);color:var(--bg)}
-@media (max-height:640px){#ctrl{gap:6px}#ctrl button{height:40px}}
-@media (max-height:600px){#ctrl{gap:4px}#ctrl button{height:38px}}
+#ctrl #pause.on,#ctrl #eat.on,#ctrl #wc.on,#ctrl #vl.on{background:var(--rest);color:var(--bg)}
+@media (max-height:760px){#ctrl{gap:5px}#ctrl button{height:39px}}
+@media (max-height:660px){#ctrl button{height:37px}}
+@media (max-height:620px){#ctrl{gap:3px}#ctrl button{height:34px}}
 #flash{position:fixed;z-index:1000;right:68px;left:12px;bottom:calc(var(--nav) + var(--sheet,42dvh) + 12px);background:var(--bg);border-radius:14px;box-shadow:0 2px 14px #0005,inset 0 0 0 2px var(--near);display:flex;align-items:center;animation:rein .35s ease-out}
 #flash[hidden]{display:none}
 #flash .fl{flex:1;min-width:0;border:0;background:none;text-align:left;padding:8px 0 9px 14px;line-height:1.25}
@@ -123,6 +124,8 @@ ul,ol{list-style:none}
 @keyframes puls{from{transform:scale(.7);opacity:1}to{transform:scale(1.7);opacity:0}}
 .pl{display:grid;place-items:center;width:44px;height:44px;margin:-22px 0 0 -22px}
 .pl i{font-style:normal;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:var(--rest);color:var(--bg);border:2px solid var(--bg);font-weight:700;box-shadow:0 1px 4px #0005}
+.pl{position:relative}.pl i svg{width:17px;height:17px}
+.tx small .bk,.tx small>svg{width:14px;height:14px;vertical-align:-2px;margin-right:4px}.num svg{width:17px;height:17px}.tx small.late{color:var(--warn);font-weight:600}
 .pl.mini i{width:22px;height:22px;border-radius:7px;font-size:11px;border-width:1.5px}
 .pl.sel i{outline:4px solid color-mix(in srgb,var(--rest) 45%,transparent)}
 
@@ -211,7 +214,8 @@ h3{font-size:14px;color:var(--ink2);font-weight:600;margin:20px 0 4px}
 .hid .btn{flex:none;font-size:14.5px}
 .btn.slim{margin:8px 0 2px;font-size:14.5px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.two label{display:flex;align-items:center;gap:8px}
+.two label[hidden]{display:none}
+.two label:not([hidden]){display:flex;align-items:center;gap:8px}
 .times{display:flex;flex-wrap:wrap;gap:7px;padding:2px 0 12px}
 .time{min-height:42px;min-width:62px;border:1px solid var(--rule);border-radius:9px;background:none;font-variant-numeric:tabular-nums;font-weight:600;padding:0 10px}
 .time[disabled]{opacity:.45;text-decoration:line-through;cursor:default}
@@ -265,7 +269,7 @@ label.sw{display:flex;align-items:center;justify-content:space-between;gap:14px;
 label.sw.tight{margin-top:0;min-height:44px}
 label.sw small{display:block;font-weight:400;color:var(--ink2)}
 label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
-#imp,#kid,#ageA,#ageB,#vlr,#vla,#vlb,#pa,#pm{width:100%;min-width:0;height:44px;border:1px solid var(--rule);border-radius:11px;background:var(--bg2);padding:0 12px}
+#imp,#kid,#ageA,#ageB,#vlr,#vla,#vlb,#pa,#pm,#mf,#ma,#mm{width:100%;min-width:0;height:44px;border:1px solid var(--rule);border-radius:11px;background:var(--bg2);padding:0 12px}
 
 @media (min-width:800px){
   #sheet{left:12px;right:auto;top:12px;bottom:82px;width:390px;height:auto!important;border-radius:16px}
@@ -322,7 +326,7 @@ label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
 .t-plan{width:190px;display:grid;gap:6px}.t-plan li{display:flex;gap:10px;align-items:center;height:36px;padding:0 10px;border-radius:10px;background:var(--bg);font-weight:600;font-size:14.500px}.t-plan b{color:var(--accent)}
 .t-plan .sw1{animation:t-dn 4s infinite}.t-plan .sw2{animation:t-up 4s infinite}
 .t-acts{width:270px;margin:0}.t-acts .pulse{animation:t-done 3s infinite}
-.t-side{display:flex;gap:10px}.t-side b{width:48px;height:48px;border-radius:13px;background:var(--bg);display:grid;place-items:center}.t-side svg{width:25px;height:25px}.t-side .gp{color:var(--ep);animation:t-soft 2s infinite}
+.t-side{display:flex;gap:clamp(4px,1.8vw,7px)}.t-side b{width:clamp(38px,11.500vw,44px);height:48px;border-radius:13px;background:var(--bg);display:grid;place-items:center}.t-side svg{width:25px;height:25px}.t-side .gp{color:var(--ep);animation:t-soft 2s infinite}
 @keyframes t-pop{from{opacity:0;transform:scale(.4)}}
 @keyframes t-ring{from{opacity:1;transform:scale(.8)}to{opacity:0;transform:scale(1.350)}}
 @keyframes t-star{0%,18%{fill:#0000;color:var(--ink2)}26%,56%{fill:var(--gold);color:var(--gold)}64%,94%{fill:var(--gold);color:var(--ink)}}

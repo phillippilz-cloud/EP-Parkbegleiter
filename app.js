@@ -165,7 +165,7 @@ function nextShow() {
   for (const id in S.plan) {
     const s = P.shows[id]; if (!s) continue;
     const x = timesOf(id).filter(t => S.plan[id].includes(t.t) && t.m > m); if (!x.length) continue;
-    const w = travelTo({ ...s, id }).quick.t; const v = vlAll(), ok = t => m + w <= t.m + 2;
+    const w = travelTo({ ...s, id }).quick.t; const v = [...vlAll(), ...eatAll()], ok = t => m + w <= t.m + 2;
     let i = x.findIndex(t => ok(t) && !v.some(f => clash(f, s, t))); if (i < 0) i = x.findIndex(ok); if (i < 0) i = 0;
     if (!b || x[i].m < b.m) b = { ...x[i], id, show: s, alt: x[i + 1]?.t };
   }
@@ -178,11 +178,15 @@ const vlOf = id => { const v = S.vl[id]; return v && v.d === now().d && !S.done[
 const vlFix = id => { const v = vlOf(id); return v && { kind: "vl", id, show: RIDE[id], t: v.a, a: v.am, b: v.bm, bt: v.b, m: v.bm - VL_BUFFER + SHOW_BUFFER }; };
 const vlAll = () => Object.keys(S.vl).filter(id => RIDE[id]).map(vlFix).filter(Boolean).sort((x, y) => x.m - y.m);
 /* Passen Reservierung und Show weder in der einen noch in der anderen Reihenfolge zusammen? */
-const clash = (v, show, x) => v.a + VL_STAY + travel(v.show, show).quick.t > x.m - SHOW_BUFFER && Math.max(x.e, x.m) + travel(show, v.show).quick.t > v.b - VL_BUFFER;
+const clash = (v, show, x) => v.a + (v.stay ?? VL_STAY) + leg(show, v) > x.m - SHOW_BUFFER && Math.max(x.e, x.m) + leg(show, v) > v.b - VL_BUFFER;
+const leg = (x, f) => f.any ? 0 : travel(x, f.show).quick.t; // Weg zu einem Termin; Essen ohne festes Lokal gibt es ueberall
+/* Eingeplantes Essen als fester Termin, m wie bei vlFix. Bis 10 Minuten zu spaet gelten noch als vereinbar */
+const eatFix = p => { const f = FOOD[p.f], a = mins(p.at), at = me(); return { kind: "eat", id: p.id, p, any: !f, show: f ? { ...f, ort: P.areas[f.area].name } : { id: "", name: "Essen", ort: "Lokal noch offen", ll: at.ll, node: at.node, off: 0 }, t: p.at, a, stay: p.min, b: a + 10 + VL_BUFFER, m: a + SHOW_BUFFER }; };
+const eatAll = () => rests().filter(p => p.eat).map(eatFix);
 /* Alle festen Termine, der naechste zuerst */
-const fixes = () => isOpen() ? [nextShow(), ...vlAll()].filter(Boolean).sort((x, y) => x.m - y.m) : [];
+const fixes = () => isOpen() ? [nextShow(), ...vlAll(), ...eatAll()].filter(Boolean).sort((x, y) => x.m - y.m) : [];
 const nextFix = () => fixes()[0] || null;
-const due = f => (f.kind === "vl" ? f.a : f.m - SHOW_BUFFER) - trip(f).t; // Zeitpunkt zum Losgehen
+const due = f => (f.kind ? f.a : f.m - SHOW_BUFFER) - trip(f).t; // Zeitpunkt zum Losgehen
 function askVl() { const id = Object.keys(S.vl).find(id => RIDE[id] && S.vl[id].d === now().d && !S.done[id] && mins(S.vl[id].b) < now().m); return id && { id, ...S.vl[id] }; }
 /* Heute schon vergangene Uhrzeit, die fuer den naechsten Besuchstag vorgemerkt ist: S.nx["Show@Zeit"] = Tag des Vormerkens */
 const isNx = (id, t) => S.nx[id + "@" + t] === now().d;
@@ -275,8 +279,8 @@ function fstat(f) {
   const l = L[f.id]; if (!l || berlin(live.at).d !== now().d) return "unknown";
   return l.s === "OPERATING" ? "open" : "closed";
 }
-const MODES = [["rest", "Ausruhen"], ["cafe", "Café"], ["meal", "Restaurant"], ["all", "Alles"]];
-const inMode = (f, m) => m === "all" || (m === "meal" ? f.art === "R" : m === "cafe" ? f.art === "C" || f.pics.includes("K") : f.drin > 0);
+const MODES = [["all", "Alles"], ["meal", "Restaurant"], ["cafe", "Café"], ["snack", "Imbiss"]]; // dazu "rest": Pause mit Sitzbaenken
+const inMode = (f, m) => m === "all" || (m === "meal" ? f.art === "R" : m === "cafe" ? f.art === "C" || f.pics.includes("K") : m === "snack" ? f.art === "S" : f.drin > 0);
 const fits = f => { const b = S.brk; return !S.hide[f.id] && inMode(f, b.mode) && (b.mode === "rest" || ((!b.drin || f.drin) && (!b.pic || f.pics.includes(b.pic)))); };
 function places() {
   const a = me(), o = { open: 0, plan: 0, unknown: 1 };
@@ -297,10 +301,10 @@ function benches(max = 5) {
 const bank = n => n > 1 ? `${n} Sitzbänke` : "Sitzbank";
 const resting = () => S.brk?.mode === "rest";
 function ranking() {
-  const n = now().m, fx = fixes(), p = isOpen() ? rests()[0] : null, close = isOpen() ? hours()?.c : null;
+  const n = now().m, fx = fixes(), p = isOpen() ? pauses()[0] : null, close = isOpen() ? hours()?.c : null;
   return P.rides.filter(r => S.wish[r.id] && !S.done[r.id] && !vlOf(r.id)).map(r => {
     const st = stat(r), tr = travelTo(r).best, wait = rideWait(r), total = tr.t + wait;
-    const late = fx.some(f => n + total + RIDE_MIN + travel(r, f.show).quick.t > f.m - SHOW_BUFFER);
+    const late = fx.some(f => n + total + RIDE_MIN + leg(r, f) > f.m - SHOW_BUFFER);
     const after = close && n + travelTo(r).quick.t > close;
     return { r, st, tr, wait, total, late, off: st.s === "down" || st.s === "closed" || after, score: total - (S.wish[r.id] === 2 ? 15 : 0) + (late ? 500 : 0) + (p && n + total + RIDE_MIN > p.m + REST_LATE ? 200 : 0) };
   }).sort((a, b) => a.off - b.off || ordOf(a.r.id) - ordOf(b.r.id) || a.score - b.score);
@@ -308,65 +312,100 @@ function ranking() {
 
 /* ---------- Tagesplan ---------- */
 /* Spielt den Tag durch: gleiche Regeln wie "Jetzt", nur Schritt fuer Schritt weiter. S.ord = eigene Reihenfolge der Fahrten (sonst automatisch),
-   S.rest = geplante Pausen [{ id, at: "HH:MM", min, dn: Tag, an dem sie gemacht oder ausgelassen wurde }], S.tday = Tag, an dem "Morgen" gewaehlt wurde */
+   S.rest = geplante Pausen und Essen [{ id, at: "HH:MM", min, dn: Tag, an dem sie gemacht oder ausgelassen wurde, eat: 1 = Essen (Uhrzeit fest, at "" = egal), f: Lokal oder "" }], S.tday = Tag, an dem "Morgen" gewaehlt wurde */
 let TOUR = null;
 const nextDay = d => new Date(Date.parse(d + "T12:00:00Z") + 864e5).toISOString().slice(0, 10);
 const ahead = () => !isOpen() || S.tday === now().d;
 const tourDay = () => { const n = now(); return isOpen() ? S.tday === n.d ? nextDay(n.d) : n.d : n.m < (hours()?.o ?? 660) ? n.d : nextDay(n.d); };
 const ordOf = (id, o = S.ord) => { const i = o ? o.indexOf(id) : -1; return i < 0 ? 1e6 : i; };
-const rests = all => S.rest.filter(p => all || (p.dn !== now().d && now().m <= mins(p.at) + 60)).map(p => ({ ...p, m: mins(p.at) })).sort((a, b) => a.m - b.m);
+const rests = all => S.rest.filter(p => p.at && (all || p.dn !== now().d && now().m <= mins(p.at) + 60)).map(p => ({ ...p, m: mins(p.at) })).sort((a, b) => a.m - b.m);
+/* Essen mit "Uhrzeit egal" (at leer): bekommt seinen Platz erst in planTour */
+const flex = all => S.rest.filter(p => p.eat && !p.at && (all || p.dn !== now().d));
+const mealOf = id => [...rests(ahead()), ...flex(ahead())].find(p => p.eat && p.f === id);
+const pauses = all => rests(all).filter(p => !p.eat);
 const REST_EARLY = 10, REST_LATE = 30; // eine Pause darf so viele Minuten frueher bzw. spaeter beginnen
-const tour = () => TOUR ||= simulate(S.ord, new Map());
-function simulate(order, memo) {
+const tour = () => TOUR ||= planTour(S.ord, new Map());
+/* Wie gut ist ein Tag? Kleiner ist besser. Zu spaet gekommene Fahrten, geplatzte Termine, Dauer und Fussweg, dazu die Lage von Essen ohne feste Uhrzeit */
+function tourCost(T) {
+  let c = T.miss.length * 9000 + T.total + T.walk * .3;
+  T.items.forEach((x, i) => {
+    if (x.k === "ride") { if (x.over) c += S.wish[x.id] === 2 ? 4000 : 1000; }
+    else if (x.k === "show") { if (x.arr > x.s - SHOW_BUFFER + 1) c += 60; }
+    else if (x.k === "eat" && x.p.at) c += Math.max(0, x.lateBy - 1) * 20;
+    else if (x.k === "eat") {
+      const big = x.p.min >= 40 || x.x?.art === "R", win = big ? [[705, 840], [1050, 1110]] : [[750, 1050]]; // Mahlzeit mittags oder abends, Snack dazwischen
+      c += Math.min(...win.map(([a, b]) => Math.max(0, a - x.s, x.s - b))) * .4 + (x.e > T.h.c ? 3000 : 0) + (i && i === T.items.length - 1 ? 10 : 0);
+      for (const y of T.items) if (y !== x && y.k === "eat") c += Math.max(0, 90 - (y.s >= x.s ? y.s - x.e : x.s - y.e)) * .5; // Abstand zum anderen Essen
+    }
+  });
+  return c;
+}
+/* Tag durchspielen und jedes Essen ohne feste Uhrzeit an die guenstigste Stelle legen: slots = [{ p, k }], k = nach so vielen anderen Programmpunkten */
+function planTour(order, memo) {
+  let slots = [], T = simulate(order, memo);
+  for (const p of flex(ahead()).sort((a, b) => b.min - a.min)) {
+    const o = T.items.filter(x => !(x.k === "eat" && !x.p.at)), z = o.findIndex(x => x.over), n = z < 0 ? o.length : z; let best = null;
+    for (let k = 0; k <= n; k++) { const sl = [...slots, { p, k }], U = simulate(order, memo, sl), c = tourCost(U); if (!best || c < best.c - .01) best = { c, U, sl }; }
+    T = best.U; slots = best.sl;
+  }
+  T.slots = slots; return T;
+}
+function simulate(order, memo, slots = []) {
   const n = now(), pre = ahead(), day = tourDay(), h = hours(day) || { o: 660, c: 1140 }, items = [], skip = [], miss = [];
-  const node = (k, x) => ({ k, x }), hop = (a, b) => { const k = a.k + ">" + b.k; let o = memo.get(k); if (!o) memo.set(k, o = travel(a.x, b.x)); return o; };
+  const node = (k, x) => ({ k, x }), hop = (a, b) => { const k = a.k + ">" + b.k; let o = memo.get(k); if (!o) memo.set(k, o = travel(a.x, b.x)); return o; }, HERE = { best: { t: 0 }, quick: { t: 0 } }, hp = (a, b) => b ? hop(a, b) : HERE;
   let t = pre ? h.o : n.m, pos = node("", day === n.d ? me() : { ll: P.start.ll, node: P.start.node, off: 0 });
   if (S.brk && !pre) t += Math.max(0, (S.brk.min || 0) - (n.m - S.brk.m));
   const t1 = t, today = day === n.d, wait = (r, m) => pre ? typ(r, m) ?? NO_LIVE_WAIT : waitAt(r, m);
   let rem = P.rides.filter(r => S.wish[r.id] && !S.done[r.id] && !(today && vlOf(r.id))).filter(r => { const s = stat(r).s, off = pre ? r.winter && s === "closed" : s === "down" || s === "closed"; if (off) skip.push(r); return !off; });
-  let vls = today ? vlAll().map(f => ({ ...f, nd: node(f.id, f.show) })) : [], ps = rests(pre);
+  let vls = today ? vlAll().map(f => ({ ...f, nd: node(f.id, f.show) })) : [], ps = pauses(pre), eats = rests(pre).filter(p => p.eat).map(p => ({ ...eatFix(p), nd: FOOD[p.f] ? node(p.f, FOOD[p.f]) : null }));
   let shows = Object.keys(S.plan).filter(id => P.shows[id]).map(id => ({ id, show: P.shows[id], nd: node(id, P.shows[id]), ts: timesOf(id).filter(x => S.plan[id].includes(x.t) && (pre || x.m > n.m)) })).filter(s => s.ts.length);
   const put = (o, nd) => { items.push(o); t = o.e; if (nd) pos = nd; };
+  let open = slots;
   for (let guard = 0; guard < 300; guard++) {
+    const sl = open.find(x => x.k === items.length - slots.length + open.length);
+    if (sl) { const f = FOOD[sl.p.f], nd = f && node(f.id, f), tr = hp(pos, nd).best, a = t + tr.t; open = open.filter(x => x !== sl); put({ k: "eat", id: sl.p.id, x: f, p: sl.p, tr, arr: a, wait: 0, slack: 0, s: a, e: a + sl.p.min, lateBy: 0, over: a + sl.p.min > h.c }, nd); continue; }
     let sh = null;
     for (const s of [...shows]) {
-      const w = hop(pos, s.nd).quick.t, ok = x => t + w <= x.m + 2, x = s.ts.find(x => ok(x) && !vls.some(f => clash(f, s.show, x))) || s.ts.find(ok);
+      const w = hop(pos, s.nd).quick.t, ok = x => t + w <= x.m + 2, x = s.ts.find(x => ok(x) && ![...vls, ...eats].some(f => clash(f, s.show, x))) || s.ts.find(ok);
       if (!x) { miss.push(s.show.name); shows = shows.filter(y => y !== s); } else if (!sh || x.m < sh.m) sh = { ...x, id: s.id, show: s.show, nd: s.nd };
     }
     vls = vls.filter(f => t + hop(pos, f.nd).quick.t <= f.b || (miss.push(`VirtualLine ${f.show.name}`), false));
-    const fx = [sh, ...vls].filter(Boolean).sort((x, y) => x.m - y.m), f = fx[0], p = ps[0];
-    const way = f && (hop(pos, f.nd).best.t <= f.m - SHOW_BUFFER - t ? hop(pos, f.nd).best : hop(pos, f.nd).quick);
+    const fx = [sh, ...vls, ...eats].filter(Boolean).sort((x, y) => x.m - y.m), f = fx[0], p = ps[0];
+    const way = f && (hp(pos, f.nd).best.t <= f.m - SHOW_BUFFER - t ? hp(pos, f.nd).best : hp(pos, f.nd).quick);
     const cand = rem.map(r => {
-      const nd = node(r.id, r), tr = hop(pos, nd).best, w = wait(r, t + tr.t), e = t + tr.t + w + RIDE_MIN, late = fx.some(y => e + hop(nd, y.nd).quick.t > y.m - SHOW_BUFFER), soft = !!p && e > p.m + REST_LATE;
+      const nd = node(r.id, r), tr = hop(pos, nd).best, w = wait(r, t + tr.t), e = t + tr.t + w + RIDE_MIN, late = fx.some(y => e + hp(nd, y.nd).quick.t > y.m - SHOW_BUFFER), soft = !!p && e > p.m + REST_LATE;
       return { r, nd, tr, w, e, late, soft, score: tr.t + w - (S.wish[r.id] === 2 ? 15 : 0) + (late ? 500 : 0) + (soft ? 200 : 0), i: ordOf(r.id, order) };
     });
     const top = cand.reduce((a, b) => !a || b.i < a.i || (b.i === a.i && b.score < a.score) ? b : a, null);
-    const due = p && t >= p.m - REST_EARLY, fits = p && (!f || Math.max(t, p.m - REST_LATE) + p.min + hop(pos, f.nd).quick.t <= f.m - SHOW_BUFFER);
+    const due = p && t >= p.m - REST_EARLY, fits = p && (!f || Math.max(t, p.m - REST_LATE) + p.min + hp(pos, f.nd).quick.t <= f.m - SHOW_BUFFER);
     const what = f?.kind === "vl" && t >= f.a - way.t ? "fix" : due ? fits ? "rest" : "fix" : top && !top.late && !(top.soft && fits) ? "ride" : fits ? "rest" : f ? "fix" : top ? "ride" : "";
     if (!what) break;
     if (what === "ride") { const arr = t + top.tr.t; rem = rem.filter(r => r !== top.r); put({ k: "ride", id: top.r.id, x: top.r, tr: top.tr, arr, wait: top.w, slack: 0, s: arr + top.w, e: top.e, over: arr > h.c }, top.nd); }
     else if (what === "rest") { const s = Math.max(t, p.m - REST_LATE); ps = ps.slice(1); put({ k: "rest", id: p.id, p, arr: s, wait: 0, slack: s - t, s, e: s + p.min }); }
     else if (f.kind === "vl") { const a = t + way.t, s = Math.max(a, f.a); vls = vls.filter(y => y.id !== f.id); put({ k: "vl", id: f.id, x: f.show, f, tr: way, arr: s, wait: 0, slack: s - a, s, e: s + VL_STAY }, f.nd); }
+    else if (f.kind === "eat") { const a = t + way.t, s = Math.max(a, f.a); eats = eats.filter(y => y.id !== f.id); put({ k: "eat", id: f.id, x: FOOD[f.p.f], p: f.p, tr: way, arr: s, wait: 0, slack: s - a, s, e: s + f.stay, lateBy: s - f.a }, f.nd); }
     else { const a = t + way.t; shows = shows.filter(y => y.id !== f.id); put({ k: "show", id: f.id, x: f.show, tr: way, arr: a, wait: 0, slack: Math.max(0, f.m - a), s: f.m, e: Math.max(f.e, f.m + 5, a) }, f.nd); }
   }
   const nr = new Map(); items.filter(x => x.x).forEach((x, i) => { x.n = i + 1; nr.set(x.x, x); });
-  const sum = fn => items.reduce((a, x) => a + fn(x), 0), walk = sum(x => x.tr?.t || 0), queue = sum(x => x.wait), slack = sum(x => x.slack), rest = sum(x => x.k === "rest" ? x.e - x.s : 0);
-  return { items, skip, miss, nr, pre, day, h, t1, end: t, total: t - t1, walk, queue, slack, rest, fun: t - t1 - walk - queue - slack - rest, over: items.filter(x => x.over).length };
+  const sum = fn => items.reduce((a, x) => a + fn(x), 0), walk = sum(x => x.tr?.t || 0), queue = sum(x => x.wait), slack = sum(x => x.slack), rest = sum(x => x.k === "rest" || x.k === "eat" ? x.e - x.s : 0);
+  return { items, skip, miss, nr, pre, day, h, t1, end: t, total: t - t1, walk, queue, slack, rest, fun: t - t1 - walk - queue - slack - rest, over: items.filter(x => x.over && x.k === "ride").length };
 }
 /* Sucht die Reihenfolge, mit der am meisten (vor allem jedes Muss) in den Tag passt und die am fruehesten fertig ist: einzelne Fahrten so lange verschieben, wie es besser wird */
 function bestOrder(ms = 1500) {
   const memo = new Map(), stop = performance.now() + ms, ids = T => T.items.filter(x => x.k === "ride").map(x => x.id);
-  const cost = T => T.items.reduce((a, x) => a + (x.over ? S.wish[x.id] === 2 ? 4000 : 1000 : 0), 0) + T.miss.length * 9000 + T.total + T.walk * .3;
+  const cost = tourCost;
   let best = null; const now0 = tour();
   for (const o of [S.ord, null]) {
-    let T = simulate(o, memo), cur = ids(T), c = cost(T), better = true;
+    let T = planTour(o, memo), cur = ids(T), c = cost(T), better = true;
     while (better && performance.now() < stop) {
       better = false;
       for (let i = 0; i < cur.length && performance.now() < stop; i++) for (let j = 0; j < cur.length; j++) {
         if (i === j) continue; const x = cur.filter((_, k) => k !== i); x.splice(j, 0, cur[i]);
-        const U = simulate(x, memo), d = cost(U); if (d < c - .5) { cur = x; c = d; T = U; better = true; break; }
+        const U = simulate(x, memo, T.slots), d = cost(U); if (d < c - .5) { U.slots = T.slots; cur = x; c = d; T = U; better = true; break; }
       }
+      if (!better && T.slots.length) { const U = planTour(cur, memo), d = cost(U); if (d < c - .5) { c = d; T = U; better = true; } } // Essen neu einpassen, dann weiter
     }
+    T = planTour(cur, memo); c = cost(T); // so, wie der Plan es danach auch anzeigt
     if (!best || c < best.c) best = { c, T, ids: cur };
     if (!S.ord) break;
   }
@@ -377,19 +416,20 @@ const dur = m => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60),
 function vPlan() {
   const T = tour(), n = now(), op = isOpen(), it = T.items, rides = it.filter(x => x.k === "ride"), spare = T.h.c - T.end, line = wxLine(T.day, T.t1, Math.min(T.end, T.h.c)), when = T.day === n.d ? "heute" : "morgen";
   let h = `<h2>Trip-Übersicht</h2>` + (op ? `<div class="seg" style="margin:8px 0 12px"><button type="button" data-act="tday" data-v="" aria-pressed="${!T.pre}">Heute ab jetzt</button><button type="button" data-act="tday" data-v="1" aria-pressed="${T.pre}">Morgen, ganzer Tag</button></div>` : `<p class="muted" style="margin-bottom:10px">Geplant für ${when} ab ${hm(T.h.o)}, Start am Haupteingang.</p>`);
-  const pause = `<button type="button" class="btn" data-act="rest">Pause einplanen</button>`, dd = d => `${+d.slice(8)}.${+d.slice(5, 7)}.`;
+  const pause = `<button type="button" class="btn" data-act="rest">Pause einplanen</button><button type="button" class="btn" data-act="meal">Essen einplanen</button>`, dd = d => `${+d.slice(8)}.${+d.slice(5, 7)}.`;
   if (!it.length) return { h: h + `<div class="next"><h2>Noch nichts geplant</h2><p>Markiere Attraktionen mit einem Stern und wähle Showzeiten. Hier siehst du dann Reihenfolge, Uhrzeiten und Gesamtdauer.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button>${pause}</div></div>` };
   h += T.over ? `<div class="alert"><strong>Überplant: ${T.over === 1 ? "1 Attraktion passt" : `${T.over} Attraktionen passen`} nicht mehr</strong><br>Für alles bräuchtet ihr etwa ${dur(T.end - T.h.c)} mehr. Nimm etwas heraus oder schiebe Wichtiges nach oben.</div>`
     : spare < 0 && it.at(-1).k === "ride" ? `<div class="alert"><strong>Das wird sehr knapp</strong><br>Bei der letzten Attraktion wärt ihr vor Parkschluss, aber erst nach ${hm(T.h.c)} fertig. Ob ihr dann noch fahren könnt, entscheidet der Park.</div>`
     : spare < 45 && spare >= 0 ? `<div class="alert"><strong>Das wird knapp</strong><br>Nur ${dur(spare)} Reserve bis Parkschluss. Toilette, Umwege und längere Schlangen sind nicht eingerechnet.</div>` : "";
-  h += `<div class="next"><h2>${T.over ? `Gesamt ${dur(T.total)}` : `Fertig gegen ${hm(T.end)}`}</h2><p class="sum">${T.over ? `Zeit habt ihr ${dur(T.h.c - T.t1)}` : `Gesamt <strong>${dur(T.total)}</strong>`}${!T.over && spare >= 45 ? `, danach bleiben ${dur(spare)} bis Parkschluss um ${hm(T.h.c)}` : `, Parkschluss ist um ${hm(T.h.c)}`}.</p><p class="parts">${[["Wege", T.walk], ["Warten", T.queue], ["Fahrten und Shows", T.fun], ["Pausen", T.rest], ["Leerlauf", T.slack]].filter(x => x[1] >= 1).map(([a, b]) => `<span>${a} <b>${dur(b)}</b></span>`).join("")}</p>${line ? `<button type="button" class="wxl" data-act="wx">${wxPic(wxSpan(T.day, T.t1, Math.min(T.end, T.h.c)).k)}<span>Wetter: ${line}</span></button>` : ""}</div>`;
-  h += `<div class="btns" style="margin:12px 0 4px">${rides.length > 1 ? `<button type="button" class="btn main" data-act="best">Beste Reihenfolge suchen</button>` : ""}${pause}${S.ord ? `<button type="button" class="btn" data-act="auto">Automatisch ordnen</button>` : ""}</div><p class="muted">${S.ord ? "Die Reihenfolge ist festgelegt." : "Reihenfolge nach Weg und Wartezeit."} Mit den Pfeilen verschiebst du Attraktionen, Shows und VirtualLine bleiben an ihrer Uhrzeit.</p>`;
+  h += `<div class="next"><h2>${T.over ? `Gesamt ${dur(T.total)}` : `Fertig gegen ${hm(T.end)}`}</h2><p class="sum">${T.over ? `Zeit habt ihr ${dur(T.h.c - T.t1)}` : `Gesamt <strong>${dur(T.total)}</strong>`}${!T.over && spare >= 45 ? `, danach bleiben ${dur(spare)} bis Parkschluss um ${hm(T.h.c)}` : `, Parkschluss ist um ${hm(T.h.c)}`}.</p><p class="parts">${[["Wege", T.walk], ["Warten", T.queue], ["Fahrten und Shows", T.fun], ["Pausen und Essen", T.rest], ["Leerlauf", T.slack]].filter(x => x[1] >= 1).map(([a, b]) => `<span>${a} <b>${dur(b)}</b></span>`).join("")}</p>${line ? `<button type="button" class="wxl" data-act="wx">${wxPic(wxSpan(T.day, T.t1, Math.min(T.end, T.h.c)).k)}<span>Wetter: ${line}</span></button>` : ""}</div>`;
+  h += `<div class="btns" style="margin:12px 0 4px">${rides.length > 1 ? `<button type="button" class="btn main" data-act="best">Beste Reihenfolge suchen</button>` : ""}${pause}${S.ord ? `<button type="button" class="btn" data-act="auto">Automatisch ordnen</button>` : ""}</div><p class="muted">${S.ord ? "Die Reihenfolge ist festgelegt." : "Reihenfolge nach Weg und Wartezeit."} Mit den Pfeilen verschiebst du Attraktionen. Shows, VirtualLine und Essen mit fester Uhrzeit bleiben, wo sie sind.</p>`;
   let cut = false; const ar = (x, d, off) => `<button type="button" class="ico mv" data-act="mv" data-id="${x.id}" data-d="${d}" ${off ? "disabled" : ""} aria-label="${esc(x.x.name)} ${d < 0 ? "früher" : "später"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d < 0 ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"}"/></svg></button>`;
   h += `<ol class="trip">${it.map(x => {
     let o = ""; if (x.over && !cut) { cut = true; o = `<li class="cut">Ab hier hat der Park zu (${hm(T.h.c)})</li>`; }
     if (x.slack >= 10) o += `<li class="gap">${dur(x.slack)} Luft</li>`;
-    const w = x.over ? null : wxSpan(T.day, x.arr, x.e), time = b => `<span class="tz"><b>${hm(x.k === "show" ? x.s : x.arr)}</b><span class="nw">${b}${w ? wxPic(w.k) : ""}</span></span>`;
+    const w = x.over ? null : wxSpan(T.day, x.arr, x.e), time = b => `<span class="tz"><b>${hm(x.k === "show" || x.k === "eat" ? x.s : x.arr)}</b><span class="nw">${b}${w ? wxPic(w.k) : ""}</span></span>`;
     if (x.k === "rest") return o + `<li class="row">${time(`<span class="num">${BANK}</span>`)}<button type="button" class="go" data-act="rest" data-id="${x.id}"><span class="tx"><strong>Pause, ${dur(x.p.min)}</strong><small>gewünscht um ${x.p.at} · bis ${hm(x.e)}</small></span></button></li>`;
+    if (x.k === "eat") return o + `<li class="row">${time(`<span class="num ${x.x ? "st" : ""}">${x.n || pic("M")}</span>`)}<button type="button" class="go" data-act="meal" data-id="${x.id}"><span class="tx"><strong>${x.x ? esc(x.x.name) : "Essen, Lokal noch offen"}</strong>${x.x ? `<small>${viaTxt(x.tr)}</small>` : ""}<small>${pic("M")}Essen, ${dur(x.p.min)} · bis ${hm(x.e)}${x.p.at ? "" : " · Uhrzeit egal"}</small>${x.over ? `<small class="late">Passt nicht mehr vor Parkschluss.</small>` : ""}${x.lateBy >= 3 ? `<small class="late">Geplant um ${x.p.at}, ihr kommt etwa ${dur(x.lateBy)} später an.</small>` : ""}</span></button></li>`;
     const i = rides.indexOf(x), sub = x.k === "ride" ? `${x.wait >= 1 ? `etwa ${x.wait < 8 ? Math.round(x.wait) : Math.round(x.wait / 5) * 5} Min warten` : "ohne Warten"} · fertig ${hm(x.e)}` : x.k === "vl" ? `<b class="vlt">VirtualLine ${x.f.t} bis ${x.f.bt}</b>` : `${esc(x.x.ort)} · bis ${hm(x.e)}`;
     return o + `<li class="row ${x.over ? "ov" : ""}">${time(`<span class="num st">${x.n}</span>`)}<button type="button" class="go" data-act="${x.k === "show" ? "show" : "ride"}" data-id="${x.id}"><span class="tx"><strong>${esc(x.x.name)}</strong><small>${viaTxt(x.tr)}</small><small>${sub}</small></span></button>${x.k === "ride" ? ar(x, -1, !i) + ar(x, 1, i === rides.length - 1) : ""}</li>`;
   }).join("")}</ol>`;
@@ -439,19 +479,20 @@ function openGoal() {
   const id = goal.id;
   open(RIDE[id] ? { k: "ride", id } : FOOD[id] ? { k: "place", id } : goal.wc ? { k: "wc", id: goal.i } : goal.t0 ? { k: "bench", id: goal.i } : { k: "show", id: Object.keys(P.shows).find(k => P.shows[k] === goal) });
 }
-function drawGoal(tiny, list, v) {
+function drawGoal(tiny, list, v, eats) {
   if (!goal) { goalMk?.remove(); return; }
   const r = RIDE[goal.id], n = list.findIndex(x => x.f === goal) + 1, st = r && stat(r), show = !r && !FOOD[goal.id] && !goal.wc && goal.name;
-  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : vlOf(r.id) ? S.vl[r.id].a : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : goal.wc ? "WC" : goal.t0 ? BANK : n || (show && v ? hm(v.m) : "●");
+  const name = goal.name || "Sitzbank", tx = r ? S.done[r.id] ? "✓" : vlOf(r.id) ? S.vl[r.id].a : st.s === "closed" || st.s === "down" ? "×" : st.w ?? "★" : goal.wc ? "WC" : goal.t0 ? BANK : n || (e => e && (e.p.at || hm(e.s)))(eats.find(x => x.x === goal)) || (show && v ? hm(v.m) : "●");
   goalMk ||= mk(goal.ll, "", openGoal, 6000); if (!goalMk._map) goalMk.addTo(map);
   goalMk.setLatLng(goal.ll); goalMk.options.title = goalMk.options.alt = `Ziel: ${name}`;
   setMk(goalMk, `<div class="goal ${tiny ? "tiny" : ""}"><svg viewBox="0 0 48 60" aria-hidden="true"><path d="M24 58C17 46 3 38 3 23a21 21 0 0 1 42 0c0 15-14 23-21 35z"/></svg><i class="${!goal.t0 && String(tx).length > 3 ? "long" : ""}">${tx}</i>${badge(goal)}<b>${esc(name)}</b></div>`);
 }
 function drawMap() {
   const z = map.getZoom(), big = z >= 17.4, names = z >= 18.1, tiny = z < 16, sel = view?.k === "ride" ? view.id : null;
-  const list = S.brk && !resting() ? places() : [], hot = $("#flash").hidden ? null : flashId;
-  for (const k in foodMk) if (goal?.id === k || !list.some(x => x.f.id === k)) { foodMk[k].remove(); delete foodMk[k]; }
+  const list = S.brk && !resting() ? places() : [], eats = S.brk ? [] : tour().items.filter(x => x.k === "eat" && x.x), hot = $("#flash").hidden ? null : flashId;
+  for (const k in foodMk) if (goal?.id === k || !(list.some(x => x.f.id === k) || eats.some(x => x.x.id === k))) { foodMk[k].remove(); delete foodMk[k]; }
   list.forEach((x, i) => { const f = x.f; if (f === goal) return; foodMk[f.id] ||= mk(f.ll, f.name, () => open({ k: "place", id: f.id }), 2500); setMk(foodMk[f.id], `<div class="pl ${view?.id === f.id ? "sel" : ""} ${i > 7 ? "mini" : ""}"><i>${i + 1}</i></div>`); });
+  eats.forEach(x => { if (x.x !== goal) { foodMk[x.x.id] ||= mk(x.x.ll, x.x.name, () => open({ k: "place", id: x.x.id }), 2500); setMk(foodMk[x.x.id], `<div class="pl ${view?.id === x.x.id ? "sel" : ""}"><i>${pic("M")}</i>${badge(x.x)}</div>`); } });
   if (resting()) {
     const top = benches().map(b => b.i);
     P.bank.forEach((b, i) => { const m = benchMk[i] ||= mk(b.ll, "Sitzbank", () => open({ k: "bench", id: i }), 1500), n = top.indexOf(i); if (goal?.t0 && goal.i === i) return void m.remove(); if (!m._map) m.addTo(map); setMk(m, `<div class="bm ${n >= 0 ? "near" : ""} ${tiny ? "tiny" : ""}"><i>${BANK}</i>${n >= 0 ? `<b>${n + 1}</b>` : ""}</div>`, n >= 0 ? 2500 : 1500); });
@@ -470,7 +511,7 @@ function drawMap() {
   // Showorte: ein Marker je Ort mit der naechsten Zeit
   const m = now().m, byV = {};
   for (const id of showIds()) { const s = P.shows[id], tp = !S.brk && tour().nr.get(s), nx = tp ? { m: tp.s } : timesOf(id).find(t => t.m > m || (!isOpen() && m > 1140)); if (!nx) continue; const k = s.ll.join(); const plan = tp ? nx : timesOf(id).find(t => t.m > m && S.plan[id]?.includes(t.t)); const v = byV[k]; if (!v || (plan && !v.plan) || (nx.m < v.m && !v.plan)) byV[k] = { id, m: plan ? plan.m : nx.m, plan: !!plan, ll: s.ll, ort: s.ort }; }
-  const gk = goal?.ll.join(), gv = byV[gk]; delete byV[gk]; drawGoal(tiny, list, gv);
+  const gk = goal?.ll.join(), gv = byV[gk]; delete byV[gk]; drawGoal(tiny, list, gv, eats);
   for (const k in venue) if (!byV[k] || !(big || byV[k].plan)) { venue[k].remove(); delete venue[k]; }
   for (const k in byV) if (big || byV[k].plan) { const v = byV[k]; if (!venue[k]) { venue[k] = mk(v.ll, `Show: ${v.ort}`, () => open({ k: "show", id: venue[k]._id }), 400); } venue[k]._id = v.id; setMk(venue[k], `<div class="sh ${v.plan ? "plan" : ""}"><i>${hm(v.m)}</i>${v.plan ? badge(P.shows[v.id]) : ""}</div>`); }
   big || tiny ? areaLb.remove() : areaLb.addTo(map); z >= 17.9 || view?.k === "wc" ? wcLy.addTo(map) : wcLy.remove();
@@ -565,21 +606,21 @@ const KIND = { R: "Restaurant", C: "Café/Bar", S: "Imbiss" }, OPEN = { open: "o
 const placeRow = (x, n) => `<li class="row">${n ? `<span class="num">${n}</span>` : ""}<button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small>${pics(x.f)}</span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`;
 function vBreak() {
   const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = nextFix(), bs = benches(), rest = b.mode === "rest", zu = P.food.filter(f => !f.zu && fits(f) && fstat(f) === "closed").length;
-  let h = `<div class="brk"><h2>Pause${since > 0 ? ` seit ${since} Min` : ""}${b.min ? `${since > 0 ? " von" : ","} ${b.min}${since > 0 ? "" : " Min"}` : ""}</h2><button type="button" class="btn main" data-act="brkend">Pause beenden</button></div>${segBrk("mode", MODES)}`;
+  let h = `<div class="brk"><h2>${rest ? "Pause" : "Essen und Trinken"}${(rest || b.min) && since > 0 ? ` seit ${since} Min` : ""}${b.min ? `${since > 0 ? " von" : ","} ${b.min}${since > 0 ? "" : " Min"}` : ""}</h2><button type="button" class="btn main" data-act="brkend">${rest ? "Pause beenden" : "Fertig"}</button></div>${rest ? "" : segBrk("mode", MODES)}`;
   if (!rest) h += `<div class="pf"><button type="button" class="chip" data-act="brk" data-k="drin" aria-pressed="${!!b.drin}">Drinnen</button>${Object.keys(PIC).map(k => `<button type="button" class="chip" data-act="brk" data-k="pic" data-v="${k}" aria-pressed="${b.pic === k}">${pic(k)}${PIC[k][0]}</button>`).join("")}</div>`;
-  if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${sh.kind === "vl" ? `VirtualLine für ${esc(sh.show.name)}: ${sh.t} bis ${sh.bt}.` : `${esc(sh.show.name)} beginnt um ${sh.t}.`} ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
+  if (sh) { const leave = sh.m - SHOW_BUFFER - trip(sh).t; h += `<p class="muted" style="margin-top:12px">${sh.kind === "vl" ? `VirtualLine für ${esc(sh.show.name)}: ${sh.t} bis ${sh.bt}.` : sh.kind === "eat" ? `Essen geplant: ${sh.any ? "" : `${esc(sh.show.name)}, `}${sh.t} Uhr.` : `${esc(sh.show.name)} beginnt um ${sh.t}.`} ${leave > now().m ? `Ihr habt Zeit bis ${hm(leave)}.` : "Dafür müsstet ihr jetzt los."}</p>`; }
   if (rest) {
     h += `<h3>Nächste Sitzbänke</h3><ul>${bs.map((x, i) => `<li class="row"><span class="num">${i + 1}</span><button type="button" class="go" data-act="bench" data-id="${x.i}"><span class="tx"><strong>${bank(x.n)}</strong><small>draußen · ${Math.max(10, Math.round(x.m / 10) * 10)} m</small></span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul>`;
-    h += `<h3>Drinnen im Warmen</h3>${ps.length ? `<ul>${ps.slice(0, 5).map(x => placeRow(x)).join("")}</ul>` : "<p>Gerade hat nichts offen.</p>"}${ps.length > 5 ? `<button type="button" class="btn slim" data-act="indoor">Alle ${ps.length} drinnen zeigen</button>` : ""}`;
+    h += `<div class="btns"><button type="button" class="btn" data-act="indoor">Lieber drinnen sitzen: Cafés und Restaurants</button></div>`;
     return { h, route: bs[0] && { mode: "walk", m: bs[0].m, t: walkMin(bs[0].m) }, to: bs[0] };
   }
-  h += `<h3>${{ cafe: "Kaffee und Kuchen", meal: "Restaurants", all: "Alles zu essen und zu trinken" }[b.mode]}: ${ps.length} ${isOpen() || S.set.demo ? "zur Auswahl" : "im Park"}</h3>`;
+  h += `<h3>${{ cafe: "Kaffee und Kuchen", meal: "Restaurants", snack: "Imbisse", all: "Alles zu essen und zu trinken" }[b.mode]}: ${ps.length} ${isOpen() || S.set.demo ? "zur Auswahl" : "im Park"}</h3>`;
   h += ps.length ? `<ul>${ps.map((x, i) => placeRow(x, i + 1)).join("")}</ul><p class="muted" style="margin-top:12px">${zu ? `${zu} weitere ${zu === 1 ? "hat" : "haben"} gerade zu. ` : ""}Die Symbole zeigen, was der Park zum Angebot schreibt. Gehzeiten sind gemütlich gerechnet.</p>` : `<p style="margin-top:8px">Dazu ist gerade nichts offen. Nimm einen Filter heraus oder wähle „Alles“.</p>`;
   const t = ps[0]; return { h, route: t && { mode: "walk", m: t.m, t: walkMin(t.m) }, to: t?.f };
 }
 function vPlace(id) {
-  const f = FOOD[id], s = fstat(f), rb = routeBlock(f, f.name);
-  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}<div class="acts">${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: f };
+  const f = FOOD[id], s = fstat(f), pl = mealOf(id), rb = routeBlock(f, f.name);
+  return { h: `${back}<h2>${esc(f.name)}</h2><p class="facts"><span>${KIND[f.art]}</span><span>${esc(P.areas[f.area].name)}</span><span>${seat(f)}</span></p><p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}${pl ? `<p>Eingeplant: <strong>${pl.at ? `${pl.at} Uhr` : (x => x ? `gegen ${hm(x.s)} Uhr` : "Uhrzeit egal")(tour().items.find(x => x.id === pl.id))}, ${dur(pl.min)}</strong>${pl.at ? "" : " (Uhrzeit egal, richtet sich nach eurem Plan)"}</p>` : ""}<div class="acts">${actBtn("mealat", id, INF.dt, pl ? "Ändern" : "Einplanen", pl ? "Geplantes Essen ändern" : "Essen hier einplanen", !!pl)}${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: f };
 }
 function vWc(id) {
   const ws = nearWc(), w = ws.find(x => x.i === +id) || (id != null && id !== "" ? { ...P.wc[id], i: +id, name: "Toilette", wc: 1, m: walkM(me(), P.wc[id]) } : ws[0]), o = { mode: "walk", m: w.m, t: walkMin(w.m) }, rest = ws.filter(x => x.i !== w.i).slice(0, 3);
@@ -614,7 +655,7 @@ function flash() {
 /* Hinweise auf Reservierungen, die sich mit der eingeplanten Show nicht vertragen */
 function clashes() {
   const s = nextShow(); if (!s) return [];
-  return vlAll().filter(f => clash(f, s.show, s)).map(f => `VirtualLine ${esc(f.show.name)} (${f.t} bis ${f.bt} Uhr) und ${esc(s.show.name)} (${s.t} Uhr) lassen sich kaum verbinden.`);
+  return [...vlAll(), ...eatAll()].filter(f => clash(f, s.show, s)).map(f => `${f.kind === "eat" ? `Essen${f.any ? "" : ` bei ${esc(f.show.name)}`} (${f.t} Uhr, ${dur(f.stay)})` : `VirtualLine ${esc(f.show.name)} (${f.t} bis ${f.bt} Uhr)`} und ${esc(s.show.name)} (${s.t} Uhr) lassen sich kaum verbinden.`);
 }
 function vNow() {
   if (S.brk) return vBreak();
@@ -622,11 +663,18 @@ function vNow() {
   let h = "", route = null, to = null; const seen = op && askSeen(), old = op && askVl();
   if (old) h += `<div class="ask"><strong>${esc(RIDE[old.id].name)}: Eure VirtualLine bis ${old.b} Uhr ist vorbei. Seid ihr gefahren?</strong><div class="btns"><button type="button" class="btn" data-act="done" data-id="${old.id}">Ja, abhaken</button><button type="button" class="btn" data-act="vldel" data-id="${old.id}">Nein</button></div></div>`;
   if (seen) h += `<div class="ask"><strong>Habt ihr „${esc(P.shows[seen.id].name)}“ um ${seen.t} gesehen?</strong><div class="btns"><button type="button" class="btn" data-act="seen" data-id="${seen.id}">Ja, abhaken</button><button type="button" class="btn" data-act="unseen" data-id="${seen.id}">Nein, später</button></div></div>`;
-  const pr = op && rests().find(p => n >= p.m - REST_EARLY);
+  const pr = op && pauses().find(p => n >= p.m - REST_EARLY);
   if (pr) h += `<div class="ask"><strong>Zeit für eure Pause: ${pr.at} Uhr, ${dur(pr.min)}</strong><div class="btns"><button type="button" class="btn main" data-act="restgo" data-id="${pr.id}">Pause starten</button><button type="button" class="btn" data-act="restskip" data-id="${pr.id}">Auslassen</button></div></div>`;
   const bad = clashes()[0]; if (op && bad) h += `<div class="alert"><strong>Das wird zeitlich eng</strong><br>${bad}</div>`;
+  const fm = op && !ahead() && tour().items[0]; // Essen ohne feste Uhrzeit ist laut Plan jetzt dran
+  if (fm?.k === "eat" && !fm.p.at && !fm.over) h += `<div class="ask"><strong>${fm.x ? `Jetzt passt ${esc(fm.x.name)} gut` : "Jetzt passt eine Essenspause gut"}</strong><p class="muted">${fm.x ? `${viaTxt(fm.tr)}, ` : ""}${dur(fm.p.min)} eingeplant. Fahrt ihr erst weiter, rückt das Essen nach hinten.</p><div class="btns"><button type="button" class="btn main" data-act="${fm.x ? "place" : "eat"}" data-id="${fm.p.f}">${fm.x ? "Weg zeigen" : "Lokal aussuchen"}</button><button type="button" class="btn" data-act="restgo" data-id="${fm.id}">Wir essen jetzt</button><button type="button" class="btn" data-act="restskip" data-id="${fm.id}">Auslassen</button></div></div>`;
   const asks = h, go = rk.filter(x => !x.off), top = go[0], vlGo = vl && (n >= due(sh) || !top || top.late); // jetzt zur Reservierung
   if (vl && !vlGo) h += `<p class="muted" style="margin-bottom:10px">VirtualLine: ${esc(sh.show.name)}, ${sh.t} bis ${sh.bt} Uhr. Gegen ${hm(due(sh))} losgehen.</p>`;
+  else if (sh?.kind === "eat") {
+    const t = trip(sh), leave = sh.a - t.t, nm = esc(sh.show.name);
+    h += leave - n < 15 ? `<div class="ask"><strong>${sh.any ? `Zeit fürs Essen um ${sh.t} Uhr` : `${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${nm}, ${sh.t} Uhr`}</strong><div class="btns"><button type="button" class="btn main" data-act="${sh.any ? "eat" : "place"}" data-id="${sh.show.id}">${sh.any ? "Lokal aussuchen" : "Weg zeigen"}</button><button type="button" class="btn" data-act="restgo" data-id="${sh.id}">Wir essen jetzt</button><button type="button" class="btn" data-act="restskip" data-id="${sh.id}">Auslassen</button></div></div>`
+      : `<p class="muted" style="margin-bottom:10px">Essen um ${sh.t} Uhr${sh.any ? ", Lokal noch offen" : `: ${nm}. Spätestens ${hm(leave)} losgehen`}.</p>`;
+  }
   else if (sh && !vl) {
     const t = trip(sh), leave = sh.m - SHOW_BUFFER - t.t;
     if (leave - n < 15) { h += `<div class="alert"><strong>${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${esc(sh.show.name)}</strong><br>${sh.t} Uhr, ${esc(sh.show.ort)}. ${viaTxt(t)}<br><button type="button" class="btn" data-act="show" data-id="${sh.id}">Weg zeigen</button> ${skipBtn(sh)}</div>`; }
@@ -638,6 +686,10 @@ function vNow() {
   }
   else if (!all.length) h += `<div class="next"><h2>Stell deine Wunschliste zusammen</h2><p>Markiere unter „Attraktionen“ alles mit einem Stern, was du fahren möchtest. Hier steht dann immer, was als Nächstes am besten passt.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button></div></div>`;
   else if (!top) h += `<div class="next"><h2>${dn === all.length ? "Alles geschafft!" : "Gerade ist nichts davon offen"}</h2><p>${dn === all.length ? `Du hast alle ${dn} Wünsche abgehakt.` : "Sobald eine Attraktion deiner Liste öffnet, steht sie hier."}</p></div>`;
+  else if (top.late && sh.kind === "eat") {
+    if (!sh.any) { route = trip(sh); to = FOOD[sh.show.id]; }
+    h += `<div class="next"><p class="muted">Als Nächstes</p><h2>${sh.any ? "Essen" : esc(sh.show.name)}</h2><p class="sum">Geplant um ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt ${S.ord ? `${esc(top.r.name)} nicht mehr` : "keine Fahrt von deiner Liste mehr"} sicher hinein.</p>${sh.any ? "" : steps(route, sh.show.name)}</div>`;
+  }
   else if (top.late) {
     const t = trip(sh); route = t; to = sh.show;
     h = asks + `<div class="next"><p class="muted">Als Nächstes</p><h2>${esc(sh.show.name)}</h2><p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt ${S.ord ? `${esc(top.r.name)} nicht mehr` : "keine Fahrt von deiner Liste mehr"} sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns"><button type="button" class="btn" data-act="show" data-id="${sh.id}">Details</button>${skipBtn(sh)}</div></div>`;
@@ -769,7 +821,7 @@ function drawStatus() {
   const p = me().kind; b += `<br><span>${gpsErr || (p === "gps" ? `GPS auf ${Math.round(gps.acc)} m genau` : p === "man" ? "Standort von Hand gesetzt" : gps ? "Nicht im Park, Start: Haupteingang" : "Start: Haupteingang, GPS aus")}</span>`;
   $("#status").innerHTML = `<strong>${a}</strong><span>${b}</span>`;
 }
-function update(fit) { TOUR = null; $("#vl").classList.toggle("on", view?.k === "vls"); $("#wc").classList.toggle("on", view?.k === "wc"); $("#pause").classList.toggle("on", !!S.brk && view?.k !== "wc" && view?.k !== "vls"); drawStatus(); drawWx(); render(fit); flash(); drawMap(); }
+function update(fit) { TOUR = null; $("#vl").classList.toggle("on", view?.k === "vls"); $("#wc").classList.toggle("on", view?.k === "wc"); $("#eat").classList.toggle("on", !!S.brk && !resting() && view?.k !== "wc" && view?.k !== "vls"); $("#pause").classList.toggle("on", resting() && view?.k !== "wc" && view?.k !== "vls"); drawStatus(); drawWx(); render(fit); flash(); drawMap(); }
 function open(v, fit = true) { routeMode = "best"; if (!view) mainTop = $("#body").scrollTop; view = v; if (snap === 0) setSheet(1); update(fit); if (v.k === "area" && fit) map.fitBounds(areaLy[v.id].getBounds().pad(.1), pad()); }
 let mainTop = 0; // Scrollstand der Hauptansicht, waehrend Details offen sind
 function fitBreak() { const x = resting() ? benches().map(b => b.ll) : places().slice(0, 5).map(p => p.f.ll); if (x.length) map.fitBounds(Lf.latLngBounds([me().ll, ...x]).pad(.15), { ...pad(), maxZoom: 18.5 }); }
@@ -808,7 +860,7 @@ function drawSettings() {
   <fieldset><legend><label for="kid">Größe der kleinsten Person in cm (optional)</label></legend><input id="kid" type="number" inputmode="numeric" min="60" max="210" value="${S.set.kid || ""}" placeholder="z. B. 118"></fieldset>
   <label class="sw"><span>Hotelgast<small>Mit Station „Hotels“ und früherem Einlass</small></span><input type="checkbox" data-set="hotel" ${S.set.hotel ? "checked" : ""}></label>
   <fieldset><legend>Darstellung</legend>${seg("theme", { auto: "Automatisch", light: "Hell", dark: "Dunkel" })}</fieldset>
-  <fieldset><legend>Stand teilen</legend><p class="muted" style="margin-bottom:8px">Bringt andere Handys auf deinen Stand: Wünsche, Besuchtes, Shows, VirtualLine, Reihenfolge, Pausen und Ausgeblendetes. Der Stand dort wird ersetzt.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><div class="imp"><input id="imp" type="text" placeholder="Link von anderen" aria-label="Link mit Stand einfügen" autocomplete="off">${navigator.clipboard?.readText ? `<button type="button" class="btn" data-act="paste">Einfügen</button>` : ""}</div></fieldset>
+  <fieldset><legend>Stand teilen</legend><p class="muted" style="margin-bottom:8px">Bringt andere Handys auf deinen Stand: Wünsche, Besuchtes, Shows, VirtualLine, Reihenfolge, Pausen, Essen und Ausgeblendetes. Der Stand dort wird ersetzt.</p><div class="btns" style="margin:0 0 8px">${navigator.share ? `<button type="button" class="btn main" data-act="send">Teilen</button>` : ""}<button type="button" class="btn" data-act="share">Link kopieren</button></div><div class="imp"><input id="imp" type="text" placeholder="Link von anderen" aria-label="Link mit Stand einfügen" autocomplete="off">${navigator.clipboard?.readText ? `<button type="button" class="btn" data-act="paste">Einfügen</button>` : ""}</div></fieldset>
   <label class="sw"><span>Testmodus<small>Zum Ausprobieren zu Hause, mit ausgedachten Wartezeiten</small></span><input type="checkbox" data-set="demo" ${S.set.demo ? "checked" : ""}></label>
   <fieldset><legend>Ausgeblendet</legend>${hid.length ? `<ul class="hid">${hid.map(k => `<li><span>${esc(nameOf(k))}</span><button type="button" class="btn" data-act="unhide" data-id="${k}" aria-label="${esc(nameOf(k))} einblenden">Einblenden</button></li>`).join("")}</ul>${hid.length > 1 ? `<div class="btns"><button type="button" class="btn" data-act="unhide">Alle ${hid.length} wieder einblenden</button></div>` : ""}` : `<p class="muted">Nichts. Attraktionen, Shows und Lokale blendest du in ihren Details aus.</p>`}</fieldset>
   <div class="btns" style="margin-top:20px"><button type="button" class="btn" data-act="tut">Einführung ansehen</button><button type="button" class="btn" data-act="newday">Neuer Tag: Häkchen und Shows zurücksetzen</button></div>`;
@@ -834,7 +886,7 @@ function drawRest(id) {
   $("#dlg-t").textContent = "Pause einplanen"; const p = S.rest.find(p => p.id === id), min = p?.min ?? 30;
   $("#dlg-body").innerHTML = `<fieldset><legend><label for="pa">Uhrzeit</label></legend><input id="pa" type="time" value="${p?.at || "13:00"}"></fieldset>
   <fieldset><legend><label for="pm">Dauer</label></legend><select id="pm">${[15, 20, 30, 45, 60, 90].map(x => `<option value="${x}" ${x === min ? "selected" : ""}>${dur(x)}</option>`).join("")}</select></fieldset>
-  <p class="muted" style="margin-top:12px">Die Pause richtet sich nach euren Fahrten und kann bis zu ${REST_LATE} Minuten früher oder später liegen, neben Shows auch mehr. Einen Platz sucht ihr dann über den Pause-Knopf auf der Karte.</p>
+  <p class="muted" style="margin-top:12px">Die Pause richtet sich nach euren Fahrten und kann bis zu ${REST_LATE} Minuten früher oder später liegen, neben Shows auch mehr. Sitzbänke findet ihr dann über den Pause-Knopf auf der Karte.</p>
   <p id="pe" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="restsave" data-id="${p ? id : ""}">Speichern</button>${p ? `<button type="button" class="btn" data-act="restdel" data-id="${id}">Pause entfernen</button>` : ""}</div>`;
 }
 function saveRest(id) {
@@ -842,14 +894,36 @@ function saveRest(id) {
   if (err) { $("#pe").textContent = err; $("#pe").hidden = false; return; }
   S.rest = [...S.rest.filter(p => p.id !== id), { id: id || "p" + Date.now().toString(36), at, min }]; save(); $("#dlg").close(); update(); toast(`Pause um ${at} Uhr eingeplant.`);
 }
-/* Ganzer Stand als Link: w Wuensche (! = Muss), s Shows mit Zeiten, d besucht (mit Uhrzeit), h ausgeblendet, v VirtualLine, o eigene Reihenfolge, p Pausen, t Zeitpunkt.
+/* Essen einplanen: feste Uhrzeit oder egal, auf Wunsch mit bestimmtem Lokal */
+const whenNote = any => `${any ? "Die App legt das Essen dorthin, wo es wenig Umweg macht und zu euren Terminen passt. Ändert sich der Plan, rückt es mit." : "Diese Uhrzeit bleibt fest, auch wenn du die Reihenfolge neu suchen lässt."} Einen Tisch reserviert die App nicht. Öffnungszeiten einzelner Lokale kennt sie auch nicht, manche schließen früher als der Park.`;
+const mealNote = id => { const f = FOOD[id]; return f ? `${f.note ? esc(f.note).replace(/\.?$/, ". ") : ""}${seat(f)[0].toUpperCase() + seat(f).slice(1)}.` : "Ihr sucht unterwegs aus, was gerade passt und in der Nähe ist."; };
+function drawMeal(id, food = "") {
+  const p = S.rest.find(p => p.id === id), sel = p ? p.f : food, min = p?.min ?? (FOOD[sel]?.art === "S" ? 20 : 45), any = !!p && !p.at;
+  $("#dlg-t").textContent = "Essen einplanen";
+  const grp = Object.entries({ R: "Restaurants", C: "Cafés und Bars", S: "Imbisse" }).map(([k, t]) => `<optgroup label="${t}">${P.food.filter(f => f.art === k && (f.id === sel || (!f.zu && !S.hide[f.id]))).sort((a, b) => a.name.localeCompare(b.name, "de")).map(f => `<option value="${f.id}" ${f.id === sel ? "selected" : ""}>${esc(f.name)} (${esc(P.areas[f.area].name)})</option>`).join("")}</optgroup>`).join("");
+  $("#dlg-body").innerHTML = `<fieldset><legend><label for="mf">Wo?</label></legend><select id="mf"><option value="">Noch offen, entscheiden wir unterwegs</option>${grp}</select><p id="mn" class="muted" style="margin-top:6px">${mealNote(sel)}</p></fieldset>
+  <fieldset><legend>Wann?</legend><div class="two"><label id="mal" ${any ? "hidden" : ""}>um <input id="ma" type="time" value="${p?.at || "12:30"}"></label><label>für <select id="mm">${[15, 20, 30, 45, 60, 75, 90, 120].map(x => `<option value="${x}" ${x === min ? "selected" : ""}>${dur(x)}</option>`).join("")}</select></label></div><label class="sw"><span>Uhrzeit egal<small>Zum Beispiel für einen Snack</small></span><input type="checkbox" id="mx" ${any ? "checked" : ""}></label></fieldset>
+  <p id="mw" class="muted" style="margin-top:12px">${whenNote(any)}</p>
+  <p id="me" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="mealsave" data-id="${p ? id : ""}">Speichern</button>${p ? `<button type="button" class="btn" data-act="restdel" data-id="${id}">Entfernen</button>` : ""}${p && FOOD[p.f] ? `<button type="button" class="btn" data-act="mealgo" data-id="${p.f}">Lokal ansehen</button>` : ""}</div>`;
+}
+function saveMeal(id) {
+  const any = $("#mx").checked, at = any ? "" : $("#ma").value.slice(0, 5), min = +$("#mm").value, f = $("#mf").value, h = hours(tourDay()) || { o: 660, c: 1140 }, m = at && mins(at);
+  const other = at && rests(ahead()).find(p => p.eat && p.id !== id && m < p.m + p.min && p.m < m + min);
+  const err = any ? "" : !at ? "Trage eine Uhrzeit ein." : m < h.o || m >= h.c ? `Der Park hat von ${hm(h.o)} bis ${hm(h.c)} offen.` : !ahead() && m < now().m ? "Diese Uhrzeit ist schon vorbei. Für morgen wähle im Plan zuerst „Morgen, ganzer Tag“." : other ? `Um ${other.at} Uhr ist schon ein Essen geplant (${dur(other.min)}).` : "";
+  if (err) { $("#me").textContent = err; $("#me").hidden = false; return; }
+  const key = id || "e" + Date.now().toString(36), miss = tour().miss.length;
+  S.rest = [...S.rest.filter(p => p.id !== key), { id: key, at, min, eat: 1, f }]; if (f) delete S.hide[f]; save(); $("#dlg").close(); update();
+  const T = tour(), x = T.items.find(x => x.id === key);
+  toast(`${FOOD[f]?.name || "Essen"} ${any ? `eingeplant, zurzeit gegen ${hm(x.s)}` : `um ${at} Uhr eingeplant`}.${x?.over ? " Achtung, das passt nicht mehr vor Parkschluss." : T.miss.length > miss ? ` Achtung, dann schafft ihr nicht mehr: ${T.miss.at(-1)}.` : x?.lateBy >= 3 ? ` Achtung, ihr kommt etwa ${dur(x.lateBy)} später an.` : ""}`);
+}
+/* Ganzer Stand als Link: w Wuensche (! = Muss), s Shows mit Zeiten, d besucht (mit Uhrzeit), h ausgeblendet, v VirtualLine, o eigene Reihenfolge, p Pausen und Essen (Zeit_Dauer, bei Essen dazu _Lokal oder _-, Zeit 0 = egal), t Zeitpunkt.
    Fahrten stehen mit ihrer Parkplan-Nummer drin, Shows und Lokale mit den ersten 8 Zeichen ihrer ID. */
 const code = id => RIDE[id]?.nr ?? id.slice(0, 8);
 const byCode = Object.fromEntries([...P.rides.map(r => r.id), ...Object.keys(P.shows), ...P.food.map(f => f.id)].map(id => [code(id), id]));
 const shareHash = () => "#w=" + Object.entries(S.wish).filter(([k]) => RIDE[k]).map(([k, w]) => code(k) + (w === 2 ? "!" : "")).join(",")
   + "&s=" + Object.entries(S.plan).map(([k, t]) => code(k) + "@" + t.join("_")).join(",")
   + "&d=" + Object.entries(S.done).filter(([k]) => RIDE[k]).map(([k, t]) => code(k) + "@" + t).join(",")
-  + "&h=" + Object.keys(S.hide).filter(nameOf).map(code).join(",") + "&v=" + vlAll().map(f => code(f.id) + "@" + f.t + "_" + f.bt).join(",") + "&o=" + (S.ord || []).filter(k => RIDE[k] && S.wish[k]).map(code).join(",") + "&p=" + S.rest.filter(p => p.dn !== now().d).map(p => p.at + "_" + p.min).join(",") + "&t=" + Math.floor(Date.now() / 60000).toString(36);
+  + "&h=" + Object.keys(S.hide).filter(nameOf).map(code).join(",") + "&v=" + vlAll().map(f => code(f.id) + "@" + f.t + "_" + f.bt).join(",") + "&o=" + (S.ord || []).filter(k => RIDE[k] && S.wish[k]).map(code).join(",") + "&p=" + S.rest.filter(p => p.dn !== now().d).map(p => (p.at || "0") + "_" + p.min + (p.eat ? "_" + (p.f ? code(p.f) : "-") : "")).join(",") + "&t=" + Math.floor(Date.now() / 60000).toString(36);
 const shareUrl = () => location.href.split("#")[0] + shareHash();
 function importHash(txt) {
   const m = /#(w=\S*)/.exec(txt); if (!m) return false;
@@ -863,13 +937,13 @@ function importHash(txt) {
   for (const c of list("v")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id] && /^\d\d:\d\d_\d\d:\d\d$/.test(t)) n.vl[id] = { d: at ? berlin(at).d : real().d, a: t.slice(0, 5), b: t.slice(6) }; }
   if (q.v == null) n.vl = S.vl;
   const ord = list("o").map(c => byCode[c]).filter(id => RIDE[id]); n.ord = q.o == null ? S.ord : ord.length ? ord : null;
-  n.rest = q.p == null ? S.rest : list("p").filter(x => /^\d\d:\d\d_\d{1,3}$/.test(x)).map((x, i) => ({ id: "s" + i, at: x.slice(0, 5), min: +x.slice(6) }));
+  n.rest = q.p == null ? S.rest : list("p").map(x => /^(\d\d:\d\d|0(?=_\d+_))_(\d{1,3})(?:_([\w-]+))?$/.exec(x)).filter(Boolean).map((x, i) => ({ id: "s" + i, at: x[1] === "0" ? "" : x[1], min: +x[2], ...(x[3] ? { eat: 1, f: FOOD[byCode[x[3]]] ? byCode[x[3]] : "" } : {}) }));
   if (q.d == null) { n.done = S.done; n.hide = Object.fromEntries(Object.entries(S.hide).filter(([k]) => !n.wish[k] && !n.plan[k])); } // aelterer Link ohne besucht/ausgeblendet
   const c = o => Object.keys(o).length; if (!c(n.wish) && !c(n.plan) && !(q.d && c(n.done)) && !(q.h && c(n.hide)) && !(q.v && c(n.vl))) return false;
   const b = at ? berlin(at) : null, when = b ? ` von ${b.d === real().d ? "" : `${b.d.slice(8)}.${b.d.slice(5, 7)}., `}${hm(b.m)} Uhr` : "";
   $("#toast").replaceChildren();
   const one = (x, a, z) => `${x} ${x === 1 ? a : z}`;
-  toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet${c(n.vl) ? `, ${c(n.vl)} VirtualLine` : ""}${n.rest.length ? `, ${one(n.rest.length, "Pause", "Pausen")}` : ""}.`, "Übernehmen", () => {
+  toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet${c(n.vl) ? `, ${c(n.vl)} VirtualLine` : ""}${n.rest.some(p => !p.eat) ? `, ${one(n.rest.filter(p => !p.eat).length, "Pause", "Pausen")}` : ""}${n.rest.some(p => p.eat) ? `, ${n.rest.filter(p => p.eat).length} Essen` : ""}.`, "Übernehmen", () => {
     const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl, ord: S.ord, rest: S.rest }; Object.assign(S, n); if (timesToday()) for (const k in S.plan) for (const t of S.plan[k]) if (mins(t) <= now().m) S.nx[k + "@" + t] ||= now().d; save(); update();
     toast("Stand übernommen.", "Rückgängig", () => { Object.assign(S, o); save(); update(); });
   }, 120000);
@@ -903,7 +977,8 @@ document.addEventListener("click", e => {
     if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(false);
     toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; save(); update(); });
   }
-  else if (act === "pause") { if (!S.brk) { const l = S.last; S.brk = l && l.d === now().d && now().m - l.m < 60 && now().m >= l.m ? l : { d: now().d, m: now().m, mode: "rest", drin: false, pic: "" }; save(); } tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
+  else if (act === "pause" || act === "eat") { const eat = act === "eat"; if (!S.brk) { const l = S.last; S.brk = l && l.d === now().d && now().m - l.m < 60 && now().m >= l.m ? l : { d: now().d, m: now().m, mode: "rest", drin: false, pic: "" }; }
+    if (eat && resting()) S.brk.mode = "all"; else if (!eat) S.brk.mode = "rest"; if ($("#dlg").open) $("#dlg").close(); save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
   else if (act === "brk") { const k = b.dataset.k, v = b.dataset.v; if (k === "drin") S.brk.drin = !S.brk.drin; else S.brk[k] = k === "pic" && S.brk.pic === v ? "" : v; save(); update(); fitBreak(); }
   else if (act === "indoor") { Object.assign(S.brk, { mode: "all", drin: true, pic: "" }); save(); update(false); fitBreak(); }
   else if (act === "brkend") { S.brk = S.last = null; save(); moved(); fitPark(); toast("Weiter geht’s."); }
@@ -933,11 +1008,15 @@ document.addEventListener("click", e => {
   else if (act === "auto") { const o = S.ord; S.ord = null; save(); update(); toast("Wieder automatisch geordnet.", "Rückgängig", () => { S.ord = o; save(); update(); }); }
   else if (act === "rest") { drawRest(id); $("#dlg").showModal(); }
   else if (act === "restsave") saveRest(id);
+  else if (act === "meal") { drawMeal(id); $("#dlg").showModal(); }
+  else if (act === "mealat") { drawMeal(mealOf(id)?.id, id); $("#dlg").showModal(); }
+  else if (act === "mealsave") saveMeal(id);
+  else if (act === "mealgo") { $("#dlg").close(); open({ k: "place", id }); }
   else if (act === "restdel" || act === "restskip") {
-    const o = S.rest; S.rest = act === "restdel" ? o.filter(p => p.id !== id) : o.map(p => p.id === id ? { ...p, dn: now().d } : p); save(); if ($("#dlg").open) $("#dlg").close(); update();
-    toast(act === "restdel" ? "Pause entfernt." : "Pause ausgelassen.", "Rückgängig", () => { S.rest = o; save(); update(); });
+    const o = S.rest, wd = o.find(p => p.id === id)?.eat ? "Essen" : "Pause"; S.rest = act === "restdel" ? o.filter(p => p.id !== id) : o.map(p => p.id === id ? { ...p, dn: now().d } : p); save(); if ($("#dlg").open) $("#dlg").close(); update();
+    toast(`${wd} ${act === "restdel" ? "entfernt" : "ausgelassen"}.`, "Rückgängig", () => { S.rest = o; save(); update(); });
   }
-  else if (act === "restgo") { const p = S.rest.find(p => p.id === id); S.rest = S.rest.map(x => x === p ? { ...x, dn: now().d } : x); S.brk = { d: now().d, m: now().m, mode: "rest", drin: false, pic: "", min: p.min }; save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
+  else if (act === "restgo") { const p = S.rest.find(p => p.id === id); S.rest = S.rest.map(x => x === p ? { ...x, dn: now().d } : x); S.brk = { d: now().d, m: now().m, mode: p.eat ? "all" : "rest", drin: false, pic: "", min: p.min }; save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
   else if (act === "showall") { showAll = !showAll; update(); }
   else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
   else if (act === "info") { const k = "i" + id; if (!expanded.delete(k)) expanded.add(k); render(); $(".mehr")?.focus({ preventScroll: true }); }
@@ -956,13 +1035,13 @@ document.addEventListener("click", e => {
   else if (act === "share") { const u = shareUrl(); navigator.clipboard?.writeText(u).then(() => { b.textContent = "Kopiert"; }, () => { $("#imp").value = u; $("#imp").select(); }) ?? ($("#imp").value = u); }
   else if (act === "newday") { const o = { done: S.done, plan: S.plan, vl: S.vl, rest: S.rest, nx: S.nx }, keep = {};
     for (const k in S.plan) { const x = S.plan[k].filter(t => S.nx[k + "@" + t]); if (x.length) keep[k] = x; } // vorgemerkte Zeiten bleiben
-    S.done = {}; S.plan = keep; S.vl = {}; S.rest = S.rest.map(({ dn, ...p }) => p); S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Wunschliste und Pausen bleiben.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
+    S.done = {}; S.plan = keep; S.vl = {}; S.rest = S.rest.map(({ dn, ...p }) => p); S.brk = S.last = null; save(); $("#dlg").close(); update(); toast("Zurückgesetzt. Wunschliste, Pausen und Essen bleiben.", "Rückgängig", () => { Object.assign(S, o); save(); update(); }); }
 });
 $("#q").addEventListener("input", e => { query = e.target.value; render(false); });
 $("#q").addEventListener("focus", () => { if (!wide()) setSheet(2); });
 $("#dlg").addEventListener("change", e => {
   const t = e.target;
-  if (t.dataset.set) S.set[t.dataset.set] = t.checked; else if (t.id === "kid" || t.id === "ageA" || t.id === "ageB") S.set[t.id] = Math.max(0, +t.value || 0);
+  if (t.id === "mx") { $("#mal").hidden = t.checked; $("#mw").textContent = whenNote(t.checked); $("#me").hidden = true; return; } if (t.id === "mf") { $("#mn").textContent = ""; $("#mn").innerHTML = mealNote(t.value); return; } if (t.dataset.set) S.set[t.dataset.set] = t.checked; else if (t.id === "kid" || t.id === "ageA" || t.id === "ageB") S.set[t.id] = Math.max(0, +t.value || 0);
   else if (t.id === "imp") { if (importHash(t.value)) $("#dlg").close(); return; } else return;
   save(); moved();
 });
@@ -982,9 +1061,9 @@ const TUT = [
   ["Eure Wünsche", "Tippe bei einer Attraktion auf den Stern: einmal für „Wunsch“, zweimal für „Muss“. Beim dritten Mal ist sie wieder raus.", `<div class="t-star">${sym(SYM.star)}<span class="w1">Wunsch</span><span class="w2">Muss</span></div>`],
   ["Was machen wir jetzt?", "Unter „Jetzt“ steht euer nächstes Ziel, passend zu Weg, Wartezeit und Shows. Die Karte zeigt, wie ihr hinkommt, zu Fuß oder mit der Bahn.", `<svg class="t-way" viewBox="0 0 260 110"><path class="ln" d="M28 84C80 84 70 34 128 40s50 44 98-10" pathLength="100"/><circle class="me" cx="28" cy="84" r="8"/><path class="fl" d="M226 30V8M226 8h18l-4 6 4 6h-18"/></svg>`],
   ["Shows", "Tippe alle Uhrzeiten an, die euch passen. Die App führt euch rechtzeitig hin. Graue Zeiten sind heute vorbei, die könnt ihr für den nächsten Tag vormerken.", `<div class="t-times"><span class="time past">12:30</span><span class="time pick">14:00</span><span class="time">15:30</span></div>`],
-  ["Der Plan", "Unter „Plan“ steht der ganze Tag mit Uhrzeiten. Mit den Pfeilen ändert ihr die Reihenfolge, auch Pausen könnt ihr einplanen.", `<ol class="t-plan"><li><b>1</b><span>Erste Fahrt</span></li><li><b>2</b><span class="sw1">Show</span></li><li><b>3</b><span class="sw2">Pause</span></li></ol>`],
+  ["Der Plan", "Unter „Plan“ steht der ganze Tag mit Uhrzeiten. Mit den Pfeilen ändert ihr die Reihenfolge. Auch Pausen und Essen im Wunsch-Restaurant könnt ihr einplanen.", `<ol class="t-plan"><li><b>1</b><span>Erste Fahrt</span></li><li><b>2</b><span class="sw1">Show</span></li><li><b>3</b><span class="sw2">Pause</span></li></ol>`],
   ["Fertig oder nichts für euch?", "Mit „Erledigt“ hakt ihr eine Attraktion ab, mit „Ausblenden“ verschwindet sie aus Liste und Karte. „Mehr Infos“ zeigt, wer mitfahren darf.", `<div class="t-acts acts">${fakeAct(SYM.star, "Wunsch", "star on")}${fakeAct(SYM.done, "Erledigt", "done pulse")}${fakeAct(SYM.hide, "Ausblenden")}</div>`],
-  ["Unterwegs", "Am Kartenrand findet ihr die nächste Toilette, die Bank für eine Pause und „VL“ für reservierte Zeiten. Mit eurem Standort stimmen die Wege genau. Er bleibt auf diesem Handy.", `<div class="t-side"><b>WC</b><b>${sym("M4.500 5h15v5h-15zM8 10v4M16 10v4M2.500 14h19M5.500 14v5.500M18.500 14v5.500")}</b><b>VL</b><b class="gp">${sym("M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 2v4M12 18v4M2 12h4M18 12h4")}</b></div>`],
+  ["Unterwegs", "Am Kartenrand findet ihr die nächste Toilette, Sitzbänke für eine Pause, Essen und Trinken sowie eure VirtualLine-Zeiten. Mit eurem Standort stimmen die Wege genau. Er bleibt auf diesem Handy.", `<div class="t-side"><b>WC</b><b>${sym("M4.500 5h15v5h-15zM8 10v4M16 10v4M2.500 14h19M5.500 14v5.500M18.500 14v5.500")}</b><b>${pic("M")}</b><b>VL</b><b class="gp">${sym("M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 2v4M12 18v4M2 12h4M18 12h4")}</b></div>`],
 ];
 function tutorial(i = 0) {
   const d = $("#tut"), [t, x, pic] = TUT[i], last = i === TUT.length - 1;
@@ -1008,7 +1087,7 @@ async function keepPhotos() {
 }
 
 /* ---------- Start ---------- */
-if (S.brk && !MODES.some(m => m[0] === S.brk.mode)) S.brk.mode = "all"; // aelterer Stand
+if (S.brk && S.brk.mode !== "rest" && !MODES.some(m => m[0] === S.brk.mode)) S.brk.mode = "all"; // aelterer Stand
 if (S.brk && (S.brk.d !== now().d || now().m - S.brk.m > 180 || now().m < S.brk.m)) S.brk = null; // alte Pause verfaellt
 theme(); setSheet(1); drawChips(); fitPark(); map.fire("zoomend"); update(false); refresh();
 if (S.gps) startGps(false);
