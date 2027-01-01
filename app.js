@@ -14,7 +14,7 @@ const RIDE = Object.fromEntries(P.rides.map(r => [r.id, r]));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 /* ---------- Zustand ---------- */
-const DEF = { nx: {}, ord: null, rest: [], tday: "", vl: {}, hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, w_ep: null, w_pb: null, w_mb: null, kid: 0, ageA: 0, ageB: 0, theme: "auto", demo: false } };
+const DEF = { log: {}, nx: {}, ord: null, rest: [], tday: "", vl: {}, hide: {}, wish: {}, done: {}, plan: {}, man: null, gps: false, brk: null, set: { pace: "normal", prefer: "train", ep: true, pb: true, mb: true, hotel: false, w_ep: null, w_pb: null, w_mb: null, kid: 0, ageA: 0, ageB: 0, theme: "auto", rails: true, areas: true, demo: false } };
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } };
 const S = { ...DEF, ...load("pb-state", {}) }; S.set = { ...DEF.set, ...S.set };
@@ -338,6 +338,30 @@ function ranking() {
   }).sort((a, b) => a.off - b.off || ordOf(a.r.id) - ordOf(b.r.id) || a.score - b.score);
 }
 
+/* ---------- Protokoll fuer den Tagesrueckblick ---------- */
+/* S.log[Tag] = [{ k: ride | show | eat | rest, id, m: Minute, e: Ende }], die letzten 14 Tage. Testmodus getrennt unter "demo". Immer neue Objekte, damit "Rueckgaengig" nur den alten Stand einsetzen muss */
+const logDay = () => S.set.demo ? "demo" : now().d, logOf = (d = logDay()) => S.log[d] || [], minNow = () => Math.round(now().m);
+function logSet(x, d = logDay()) { const o = { ...S.log, [d]: x }, k = Object.keys(o).filter(k => k !== "demo" && o[k].length).sort().slice(-14); S.log = Object.fromEntries([...k, ...(o.demo && S.set.demo ? ["demo"] : [])].map(k => [k, o[k]])); }
+/* Dasselbe zweimal gemeldet ("Wir essen jetzt", danach "Erledigt") ist ein Eintrag, es gilt die fruehere Uhrzeit */
+function logPut(x) {
+  const same = y => y.k === x.k && (x.k === "eat" ? (y.id === x.id || !y.id) && x.m - y.m < 120 : y.id === x.id && (x.k === "ride" || y.m === x.m)), o = logOf().find(same);
+  logSet([...logOf().filter(y => y !== o), { ...o, ...x, m: o && x.k === "eat" ? o.m : x.m }]);
+}
+const logDrop = id => logSet(logOf().filter(y => y.id !== id));
+/* Pause oder Essen beenden. keep: laesst sich ueber den Knopf auf der Karte wieder aufnehmen */
+function endBrk(keep) {
+  const b = S.brk, m = minNow(), o = b && logOf().find(y => y.k === "eat" && y.m === Math.round(b.m));
+  if (b && resting() && m - b.m >= 5) logPut({ k: "rest", id: "", m: Math.round(b.m), e: m }); else if (o && m > o.m) logSet(logOf().map(y => y === o ? { ...o, e: m } : y));
+  S.last = keep && b ? { ...b, z: m } : null; S.brk = null;
+}
+/* Gegessen: Lokal f abhaken und das geplante Essen p als gemacht merken. Liefert das Rueckgaengig */
+function eaten(f, p) {
+  const o = { done: S.done, rest: S.rest, log: S.log, brk: S.brk }, m = minNow();
+  if (f) S.done = { ...S.done, [f]: hm(m) }; if (p) S.rest = S.rest.map(x => x.id === p.id ? { ...x, dn: now().d } : x);
+  logPut({ k: "eat", id: f || "", m }); if (S.brk && !resting() && !S.brk.min) S.brk = null;
+  return () => { Object.assign(S, o); save(); update(); };
+}
+
 /* ---------- Tagesplan ---------- */
 /* Spielt den Tag durch: gleiche Regeln wie "Jetzt", nur Schritt fuer Schritt weiter. S.ord = eigene Reihenfolge der Fahrten und Essen ohne feste Uhrzeit (sonst automatisch),
    S.rest = geplante Pausen und Essen [{ id, at: "HH:MM", min, dn: Tag, an dem sie gemacht oder ausgelassen wurde, eat: 1 = Essen (Uhrzeit fest, at "" = egal), f: Lokal oder "" }], S.tday = Tag, an dem "Morgen" gewaehlt wurde */
@@ -469,11 +493,11 @@ async function bestOrder(ms, tell = () => {}) {
   const best = [...starts.map(o => ({ o, c: K.cost(o) })), ...got].reduce((a, b) => b.c < a.c - .01 ? b : a), T = simulate(K.polish(best.o).map(i => own[i]), memo), c = tourCost(T);
   return { T, c, ids: seqOf(T), old, win: tourCost(old) - c };
 }
-const badge = x => { const o = !S.brk && tour().nr.get(x); return o ? `<u class="nr ${o.over ? "zu" : ""}">${o.n}</u>` : ""; };
+const badge = x => { const o = view?.k === "day" ? DAYNR.get(x) : !S.brk && tour().nr.get(x); return o ? `<u class="nr ${o.over ? "zu" : ""}">${o.n}</u>` : ""; };
 const dur = m => { m = Math.max(0, Math.round(m)); const h = Math.floor(m / 60), r = m % 60; return h ? `${h} Std${r ? ` ${r} Min` : ""}` : `${r} Min`; };
 function vPlan() {
   const T = tour(), n = now(), op = isOpen(), it = T.items, rides = it.filter(x => x.k === "ride"), spare = T.h.c - T.end, line = wxLine(T.day, T.t1, Math.min(T.end, T.h.c)), when = T.day === n.d ? "heute" : "morgen";
-  let h = `<h2>Trip-Übersicht</h2>` + (op ? `<div class="seg" style="margin:8px 0 12px"><button type="button" data-act="tday" data-v="" aria-pressed="${!T.pre}">Heute ab jetzt</button><button type="button" data-act="tday" data-v="1" aria-pressed="${T.pre}">Morgen, ganzer Tag</button></div>` : `<p class="muted" style="margin-bottom:10px">Geplant für ${when} ab ${hm(T.h.o)}, Start am Haupteingang.</p>`);
+  let h = `<h2>Trip-Übersicht</h2>${dayBtn()}` + (op ? `<div class="seg" style="margin:8px 0 12px"><button type="button" data-act="tday" data-v="" aria-pressed="${!T.pre}">Heute ab jetzt</button><button type="button" data-act="tday" data-v="1" aria-pressed="${T.pre}">Morgen, ganzer Tag</button></div>` : `<p class="muted" style="margin-bottom:10px">Geplant für ${when} ab ${hm(T.h.o)}, Start am Haupteingang.</p>`);
   const pause = `<button type="button" class="btn" data-act="rest">Pause einplanen</button><button type="button" class="btn" data-act="meal">Essen einplanen</button>`, dd = d => `${+d.slice(8)}.${+d.slice(5, 7)}.`;
   if (!it.length) return { h: h + `<div class="next"><h2>Noch nichts geplant</h2><p>Markiere Attraktionen mit einem Stern und wähle Showzeiten. Hier siehst du dann Reihenfolge, Uhrzeiten und Gesamtdauer.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button>${pause}</div></div>` };
   h += T.over ? `<div class="alert"><strong>Überplant: ${T.over === 1 ? "1 Attraktion passt" : `${T.over} Attraktionen passen`} nicht mehr</strong><br>Für alles bräuchtet ihr etwa ${dur(T.end - T.h.c)} mehr. Nimm etwas heraus oder schiebe Wichtiges nach oben.</div>`
@@ -487,7 +511,7 @@ function vPlan() {
     if (x.slack >= 10) o += `<li class="gap">${dur(x.slack)} Luft</li>`;
     const w = x.over ? null : wxSpan(T.day, x.arr, x.e), time = b => `<span class="tz"><b>${hm(x.k === "show" || x.k === "eat" ? x.s : x.arr)}</b><span class="nw">${b}${w ? wxPic(w.k) : ""}</span></span>`;
     if (x.k === "rest") return o + `<li class="row">${time(`<span class="num">${BANK}</span>`)}<button type="button" class="go" data-act="rest" data-id="${x.id}"><span class="tx"><strong>Pause, ${dur(x.p.min)}</strong><small>gewünscht um ${x.p.at} · bis ${hm(x.e)}</small></span></button></li>`;
-    if (x.k === "eat") return o + `<li class="row">${time(`<span class="num ${x.x ? "st" : ""}">${x.n || pic("M")}</span>`)}<button type="button" class="go" data-act="meal" data-id="${x.id}"><span class="tx"><strong>${x.x ? esc(x.x.name) : "Essen, Lokal noch offen"}</strong>${x.x ? `<small>${viaTxt(x.tr)}</small>` : ""}<small>${pic("M")}Essen, ${dur(x.p.min)} · bis ${hm(x.e)}${x.p.at ? "" : " · Uhrzeit egal"}</small>${x.over ? `<small class="late">Passt nicht mehr vor Parkschluss.</small>` : ""}${x.lateBy >= 3 ? `<small class="late">Geplant um ${x.p.at}, ihr kommt etwa ${dur(x.lateBy)} später an.</small>` : ""}</span></button>${isFlex(x) ? ar(x, -1, seq[0] === x.id) + ar(x, 1, seq.at(-1) === x.id) : ""}</li>`;
+    if (x.k === "eat") return o + `<li class="row">${time(`<span class="num ${x.x ? "st" : ""}">${x.n || pic("M")}</span>`)}<button type="button" class="go" data-act="meal" data-id="${x.id}"><span class="tx"><strong>${x.x ? esc(x.x.name) : "Essen, Lokal noch offen"}</strong>${x.x ? `<small>${viaTxt(x.tr)}</small>` : ""}<small>${pic("M")}${x.p.min ? `Essen, ${dur(x.p.min)} · bis ${hm(x.e)}` : "Nur mitnehmen"}${x.p.at ? "" : " · Uhrzeit egal"}</small>${x.over ? `<small class="late">Passt nicht mehr vor Parkschluss.</small>` : ""}${x.lateBy >= 3 ? `<small class="late">Geplant um ${x.p.at}, ihr kommt etwa ${dur(x.lateBy)} später an.</small>` : ""}</span></button>${isFlex(x) ? ar(x, -1, seq[0] === x.id) + ar(x, 1, seq.at(-1) === x.id) : ""}</li>`;
     const i = seq.indexOf(x.id), sub = x.k === "ride" ? `${x.wait >= 1 ? `etwa ${x.wait < 8 ? Math.round(x.wait) : Math.round(x.wait / 5) * 5} Min warten` : "ohne Warten"} · fertig ${hm(x.e)}` : x.k === "vl" ? `<b class="vlt">VirtualLine ${x.f.t} bis ${x.f.bt}</b>` : `${esc(x.x.ort)} · bis ${hm(x.e)}`;
     return o + `<li class="row ${x.over ? "ov" : ""}">${time(`<span class="num st">${x.n}</span>`)}<button type="button" class="go" data-act="${x.k === "show" ? "show" : "ride"}" data-id="${x.id}"><span class="tx"><strong>${esc(x.x.name)}</strong><small>${viaTxt(x.tr)}</small><small>${sub}</small></span></button>${x.k === "ride" ? ar(x, -1, !i) + ar(x, 1, i === seq.length - 1) : ""}</li>`;
   }).join("")}</ol>`;
@@ -500,7 +524,7 @@ function vPlan() {
 const parkB = L_bounds(P.base.park);
 function L_bounds(x) { return window.L.latLngBounds(x.flat(2)); }
 const Lf = window.L;
-const map = Lf.map("map", { zoomControl: false, attributionControl: false, zoomSnap: .25, minZoom: 14, maxZoom: 20, maxBounds: parkB.pad(2.5), renderer: Lf.svg({ padding: .6 }), bounceAtZoomLimits: false });
+const map = Lf.map("map", { zoomControl: false, attributionControl: false, zoomSnap: .25, minZoom: 13, maxZoom: 20, maxBoundsViscosity: 1, renderer: Lf.svg({ padding: .6 }), bounceAtZoomLimits: false });
 map.setView(parkB.getCenter(), 16, { animate: false });
 const poly = (x, c) => Lf.polygon(x, { className: c, stroke: false, interactive: false, smoothFactor: .6 }).addTo(map);
 const line = (x, c, w, o = {}) => Lf.polyline(x, { className: c, weight: w, interactive: false, smoothFactor: .6, ...o }).addTo(map);
@@ -513,7 +537,7 @@ for (const [k, a] of Object.entries(P.areas)) {
   areaLy[k] = g;
 }
 poly(P.base.plaza, "l-plaza"); const paths = line(P.base.path, "l-path", 3); poly(P.base.build, "l-build"); const tracks = line(P.base.coaster, "l-coaster", 1.6);
-const rails = Object.values(P.lines).map(l => line(l.track, "l-" + l.id, 3.5));
+const rails = Object.values(P.lines).map(l => line(l.track, "l-rail l-" + l.id, 3.5));
 const areaLb = Lf.layerGroup(Object.values(P.areas).map(a => Lf.marker(a.c, { interactive: false, keyboard: false, icon: Lf.divIcon({ className: "", iconSize: null, html: `<div class="al" style="--h:${a.hue}">${esc(a.name)}</div>` }) })));
 const wcLy = Lf.layerGroup(P.wc.map(w => Lf.marker(w.ll, { interactive: false, keyboard: false, icon: Lf.divIcon({ className: "", iconSize: null, html: '<div class="wc"><i>WC</i></div>' }) })));
 const foodMk = {}, rideMk = {}, stMk = {}, venue = {};
@@ -526,8 +550,23 @@ const meMk = Lf.marker(P.start.ll, { interactive: false, keyboard: false, zIndex
 const routeLy = Lf.layerGroup().addTo(map);
 const wide = () => innerWidth >= 800;
 const pad = () => wide() ? { paddingTopLeft: [420, 70], paddingBottomRight: [70, 20] } : { paddingTopLeft: [14, 74], paddingBottomRight: [64, Math.min(sheetH(), innerHeight * .55) + 96] };
+/* Grenzen der Karte: Im freien Teil (ohne Bogen, Leiste und Knoepfe) liegt immer der Park, mit hoechstens EDGE Pixeln Rand. Pixel bedeuten je Zoomstufe
+   etwas anderes, Leaflet kennt aber nur eine feste Grenze. Deshalb rechnet _limitCenter sie fuer die Zoomstufe aus, auf die es gerade geht */
+const EDGE = 36;
+const parkLL = () => Lf.latLngBounds([P.start, ...P.rides, ...P.food, ...P.wc, ...Object.values(P.shows), ...Object.values(P.stations).filter(s => !s.hotel || S.set.hotel), me()].map(x => x.ll));
+function edges(z) {
+  const q = pad(), [l, t] = q.paddingTopLeft, [r, b] = q.paddingBottomRight, B = parkLL(), nw = map.project(B.getNorthWest(), z), se = map.project(B.getSouthEast(), z);
+  return Lf.latLngBounds(map.unproject([nw.x - EDGE - l, nw.y - EDGE - t], z), map.unproject([se.x + EDGE + r, se.y + EDGE + b], z));
+}
+map._limitCenter = (c, z, b) => Lf.Map.prototype._limitCenter.call(map, c, z, b && edges(z));
+/* Nach jeder Aenderung am freien Teil (Bogen, Fenstergroesse). Kleinster Zoom: der ganze Park passt bei halb offenem Bogen hinein */
+function limit() {
+  const q = pad(), [l, t] = q.paddingTopLeft, [r] = q.paddingBottomRight, b = wide() ? 20 : snaps()[1] + 96, z = map.getZoom(); map.options.minZoom = 13;
+  const m = map.getBoundsZoom(parkLL(), false, Lf.point(l + r, t + b)); map.options.maxBounds = edges(z); map.setMinZoom(m); map.setMaxBounds(edges(map.getZoom()));
+}
+map.on("zoomend", () => { if (map.options.maxBounds) map.options.maxBounds = edges(map.getZoom()); });
 const fitPark = () => map.fitBounds(Lf.latLngBounds(P.rides.map(r => r.ll)).pad(.03), pad());
-function centerOn(ll) { map.flyTo(ll, Math.max(map.getZoom(), 17.75), { animate: false }); map.panBy(wide() ? [-200, 0] : [0, Math.min(sheetH(), innerHeight * .55) / 2], { animate: false }); }
+function centerOn(ll) { const z = Math.max(map.getZoom(), 17.75), o = wide() ? [-200, 0] : [0, Math.min(sheetH(), innerHeight * .55) / 2]; map.setView(map.unproject(map.project(ll, z).add(o), z), z, { animate: false }); } // in einem Schritt, sonst greift die Grenze dazwischen
 
 /* Ziel: Ende der gezeigten Route, sonst der naechste Vorschlag. Eigener Marker, damit es sich von allen anderen abhebt */
 let goal = null, goalMk = null; const benchMk = [];
@@ -547,28 +586,29 @@ function drawGoal(tiny, list, v, eats) {
 }
 function drawMap() {
   const z = map.getZoom(), big = z >= 17.4, names = z >= 18.1, tiny = z < 16, sel = view?.k === "ride" ? view.id : null;
-  const list = S.brk && !resting() ? places() : [], eats = S.brk ? [] : tour().items.filter(x => x.k === "eat" && x.x), hot = $("#flash").hidden ? null : flashId;
+  const dn = view?.k === "day" ? DAYNR : null, list = S.brk && !resting() && !dn ? places() : [], eats = dn ? [...dn].filter(([x]) => FOOD[x.id]).map(([x, o]) => ({ x, p: {}, s: o.s })) : S.brk ? [] : tour().items.filter(x => x.k === "eat" && x.x), hot = $("#flash").hidden ? null : flashId;
   for (const k in foodMk) if (goal?.id === k || !(list.some(x => x.f.id === k) || eats.some(x => x.x.id === k))) { foodMk[k].remove(); delete foodMk[k]; }
   list.forEach((x, i) => { const f = x.f; if (f === goal) return; foodMk[f.id] ||= mk(f.ll, f.name, () => open({ k: "place", id: f.id }), 2500); setMk(foodMk[f.id], `<div class="pl ${view?.id === f.id ? "sel" : ""} ${i > 7 ? "mini" : ""}"><i>${i + 1}</i></div>`); });
   eats.forEach(x => { if (x.x !== goal) { foodMk[x.x.id] ||= mk(x.x.ll, x.x.name, () => open({ k: "place", id: x.x.id }), 2500); setMk(foodMk[x.x.id], `<div class="pl ${view?.id === x.x.id ? "sel" : ""}"><i>${pic("M")}</i>${badge(x.x)}</div>`); } });
-  if (resting()) {
+  if (resting() && !dn) {
     const top = benches().map(b => b.i);
     P.bank.forEach((b, i) => { const m = benchMk[i] ||= mk(b.ll, "Sitzbank", () => open({ k: "bench", id: i }), 1500), n = top.indexOf(i); if (goal?.t0 && goal.i === i) return void m.remove(); if (!m._map) m.addTo(map); setMk(m, `<div class="bm ${n >= 0 ? "near" : ""} ${tiny ? "tiny" : ""}"><i>${BANK}</i>${n >= 0 ? `<b>${n + 1}</b>` : ""}</div>`, n >= 0 ? 2500 : 1500); });
   } else benchMk.forEach(m => m?.remove());
   for (const r of P.rides) {
-    const gone = r === goal || (sel !== r.id && (hidden(r) || S.brk)); if (gone) { rideMk[r.id].remove(); continue; } if (!rideMk[r.id]._map) rideMk[r.id].addTo(map);
+    const gone = dn ? !dn.has(r) : r === goal || (sel !== r.id && (hidden(r) || S.brk)); if (gone) { rideMk[r.id].remove(); continue; } if (!rideMk[r.id]._map) rideMk[r.id].addTo(map);
     const st = stat(r), w = S.wish[r.id], d = S.done[r.id], off = st.s === "closed" || st.s === "down", o = travelTo(r).best;
     const c = ["mk", (big || w || sel === r.id || hot === r.id) && "big", hot === r.id && "hot", w && "wish", tiny && "tiny", (off || d) && "state", off && !d && "off", d && "done", sel === r.id && "sel"].filter(Boolean).join(" ");
     const show = big || w || d || off || sel === r.id || hot === r.id, tx = !show ? "" : d ? "✓" : vlOf(r.id) ? S.vl[r.id].a : off ? "×" : st.w != null ? st.w : w ? "★" : "";
     setMk(rideMk[r.id], `<div class="${c}" style="--c:var(--${reach(o)})"><i>${tx}</i>${badge(r)}${names || sel === r.id ? `<b>${esc(r.name)}</b>` : ""}</div>`, sel === r.id ? 3000 : w ? 1000 : off ? -200 : 0);
   }
+  $("#map").classList.toggle("no-rails", !S.set.rails); $("#map").classList.toggle("no-areas", !S.set.areas);
   for (const s of Object.values(P.stations)) {
-    const m = stMk[s.id]; if (s.hotel && !S.set.hotel) { m.remove(); continue; } if (!m._map) m.addTo(map);
+    const m = stMk[s.id]; if ((s.hotel && !S.set.hotel) || (!S.set.rails && !(view?.k === "station" && view.id === s.id) && way?.x !== s && way?.y !== s)) { m.remove(); continue; } if (!m._map) m.addTo(map);
     setMk(m, `<div class="st ${big ? "big" : ""}" style="--c:var(--${s.line})"><i>${big ? esc(P.lines[s.line].name) : ""}</i></div>`);
   }
   // Showorte: ein Marker je Ort mit der naechsten Zeit
   const m = now().m, byV = {};
-  for (const id of showIds()) { const s = P.shows[id], tp = !S.brk && tour().nr.get(s), nx = tp ? { m: tp.s } : timesOf(id).find(t => t.m > m || (!isOpen() && m > 1140)); if (!nx) continue; const k = s.ll.join(); const plan = tp ? nx : timesOf(id).find(t => t.m > m && S.plan[id]?.includes(t.t)); const v = byV[k]; if (!v || (plan && !v.plan) || (nx.m < v.m && !v.plan)) byV[k] = { id, m: plan ? plan.m : nx.m, plan: !!plan, ll: s.ll, ort: s.ort }; }
+  for (const id of dn ? Object.keys(P.shows) : showIds()) { const s = P.shows[id], tp = dn ? dn.get(s) : !S.brk && tour().nr.get(s); if (dn && !tp) continue; const nx = tp ? { m: tp.s } : timesOf(id).find(t => t.m > m || (!isOpen() && m > 1140)); if (!nx) continue; const k = s.ll.join(); const plan = tp ? nx : timesOf(id).find(t => t.m > m && S.plan[id]?.includes(t.t)); const v = byV[k]; if (!v || (plan && !v.plan) || (nx.m < v.m && !v.plan)) byV[k] = { id, m: plan ? plan.m : nx.m, plan: !!plan, ll: s.ll, ort: s.ort }; }
   const gk = goal?.ll.join(), gv = byV[gk]; delete byV[gk]; drawGoal(tiny, list, gv, eats);
   for (const k in venue) if (!byV[k] || !(big || byV[k].plan)) { venue[k].remove(); delete venue[k]; }
   for (const k in byV) if (big || byV[k].plan) { const v = byV[k]; if (!venue[k]) { venue[k] = mk(v.ll, `Show: ${v.ort}`, () => open({ k: "show", id: venue[k]._id }), 400); } venue[k]._id = v.id; setMk(venue[k], `<div class="sh ${v.plan ? "plan" : ""}"><i>${hm(v.m)}</i>${v.plan ? badge(P.shows[v.id]) : ""}</div>`); }
@@ -590,8 +630,9 @@ function trackPart(ln, x, y) {
   const cut = (p, q) => { const at = v => { let i = cum.findIndex(c => c >= v); if (i < 1) return t[Math.max(i, 0)]; const k = (v - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); return [0, 1].map(j => t[i - 1][j] + (t[i][j] - t[i - 1][j]) * k); }; return [at(p), ...t.filter((_, i) => cum[i] > p && cum[i] < q), at(q)]; };
   return b > a ? cut(a, b) : [...cut(a, T), ...cut(0, b)];
 }
+let way = null; // gezeigter Weg: seine Stationen bleiben sichtbar, auch wenn die Bahnen ausgeblendet sind
 function drawRoute(o, to, fit) {
-  routeLy.clearLayers(); if (!o) return;
+  routeLy.clearLayers(); way = o; if (!o) return;
   const a = me(), segs = o.mode === "walk" ? [["l-route", pathLL(a, to)]] : [["l-route", pathLL(a, o.x)], ["l-" + o.ln.id, trackPart(o.ln, o.x, o.y)], ["l-route", pathLL(o.y, to)]];
   for (const [c, ll] of segs) { const w = c === "l-route"; Lf.polyline(ll, { className: "l-case", weight: w ? 9 : 12, interactive: false }).addTo(routeLy); Lf.polyline(ll, { className: c, weight: w ? 5 : 7, dashArray: w ? "1 9" : null, lineCap: "round", interactive: false }).addTo(routeLy); }
   if (fit) { const q = pad(); map.fitBounds(Lf.latLngBounds(segs.flatMap(s => s[1])).pad(.05), { ...q, paddingTopLeft: [q.paddingTopLeft[0] + 20, q.paddingTopLeft[1] + 75] }); } // oben Platz fuer den hohen Zielmarker
@@ -661,7 +702,7 @@ const pics = f => f.pics ? `<span class="pics" role="img" aria-label="${[...f.pi
 const segBrk = (k, o) => `<div class="seg">${o.map(([v, l]) => `<button type="button" data-act="brk" data-k="${k}" data-v="${v}" aria-pressed="${String(S.brk[k]) === v}">${l}</button>`).join("")}</div>`;
 const seat = f => f.drin === 2 ? "Plätze drinnen" : f.drin ? "vermutlich Plätze drinnen" : "eher draußen";
 const KIND = { R: "Restaurant", C: "Café/Bar", S: "Imbiss" }, OPEN = { open: "offen", unknown: "Öffnung unbekannt", closed: "zu", plan: "" };
-const placeRow = (x, n) => `<li class="row">${n ? `<span class="num">${n}</span>` : ""}<button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small>${pics(x.f)}</span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`;
+const placeRow = (x, n) => `<li class="row">${n ? `<span class="num">${n}</span>` : ""}<button type="button" class="go" data-act="place" data-id="${x.f.id}"><span class="tx"><strong>${esc(x.f.name)}</strong><small>${[S.done[x.f.id] && "✓ erledigt", KIND[x.f.art], seat(x.f), OPEN[x.s]].filter(Boolean).join(" · ")}</small><small>${esc(x.f.note)}</small>${pics(x.f)}</span><span class="w">${Math.max(1, Math.round(walkMin(x.m)))}<small>Min zu Fuß</small></span></button></li>`;
 function vBreak() {
   const b = S.brk, ps = places(), since = Math.max(0, Math.round(now().m - b.m)), sh = nextFix(), bs = benches(), rest = b.mode === "rest", zu = P.food.filter(f => !f.zu && fits(f) && fstat(f) === "closed").length;
   let h = `<div class="brk"><h2>${rest ? "Pause" : "Essen und Trinken"}${(rest || b.min) && since > 0 ? ` seit ${since} Min` : ""}${b.min ? `${since > 0 ? " von" : ","} ${b.min}${since > 0 ? "" : " Min"}` : ""}</h2><button type="button" class="btn main" data-act="brkend">${rest ? "Pause beenden" : "Fertig"}</button></div>${rest ? "" : segBrk("mode", MODES)}`;
@@ -673,12 +714,13 @@ function vBreak() {
     return { h, route: bs[0] && { mode: "walk", m: bs[0].m, t: walkMin(bs[0].m) }, to: bs[0] };
   }
   h += `<h3>${{ cafe: "Kaffee und Kuchen", meal: "Restaurants", snack: "Imbisse", all: "Alles zu essen und zu trinken" }[b.mode]}: ${ps.length} ${isOpen() || S.set.demo ? "zur Auswahl" : "im Park"}</h3>`;
-  h += ps.length ? `<ul>${ps.map((x, i) => placeRow(x, i + 1)).join("")}</ul><p class="muted" style="margin-top:12px">${zu ? `${zu} weitere ${zu === 1 ? "hat" : "haben"} gerade zu. ` : ""}Die Symbole zeigen, was der Park zum Angebot schreibt. Gehzeiten sind gemütlich gerechnet.</p>` : `<p style="margin-top:8px">Dazu ist gerade nichts offen. Nimm einen Filter heraus oder wähle „Alles“.</p>`;
+  h += ps.length ? `<ul>${ps.map((x, i) => placeRow(x, i + 1)).join("")}</ul><p class="muted" style="margin-top:12px">${zu ? `${zu} weitere ${zu === 1 ? "hat" : "haben"} gerade zu. ` : ""}Die Symbole zeigen, was der Park zum Angebot schreibt. Gehzeiten sind gemütlich gerechnet.</p><p class="muted src"><a href="https://www.europapark.de/de/unbeschwert-schlemmen-und-geniessen" target="_blank" rel="noopener">Vegetarisch, vegan, glutenfrei: Übersicht des Parks</a></p>` : `<p style="margin-top:8px">Dazu ist gerade nichts offen. Nimm einen Filter heraus oder wähle „Alles“.</p>`;
   const t = ps[0]; return { h, route: t && { mode: "walk", m: t.m, t: walkMin(t.m) }, to: t?.f };
 }
+const PARKURL = "https://www.europapark.de/de/freizeitpark/gastronomie/", ext = (u, t) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${t}${sym("M9 5h10v10M19 5L6 18")}</a>`;
 function vPlace(id) {
   const f = FOOD[id], s = fstat(f), pl = mealOf(id), rb = routeBlock(f, f.name);
-  return { h: `${back}<h2>${esc(f.name)}</h2>${facts([[PIC[{ R: "M", C: "K", S: "F" }[f.art]][1], KIND[f.art]], [FCT.pin, P.areas[f.area].name], f.drin ? [INF.in, seat(f)] : [SYM_BANK, seat(f)]])}<p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}${pl ? `<p>Eingeplant: <strong>${pl.at ? `${pl.at} Uhr` : (x => x ? `gegen ${hm(x.s)} Uhr` : "Uhrzeit egal")(tour().items.find(x => x.id === pl.id))}, ${dur(pl.min)}</strong>${pl.at ? "" : " (Uhrzeit egal, richtet sich nach eurem Plan)"}</p>` : ""}<div class="acts">${actBtn("mealat", id, INF.dt, pl ? "Ändern" : "Einplanen", pl ? "Geplantes Essen ändern" : "Essen hier einplanen", !!pl)}${hideBtn(id)}</div>${rb.html}`, route: rb.cur, to: f };
+  return { h: `${back}<h2>${esc(f.name)}</h2>${facts([[PIC[{ R: "M", C: "K", S: "F" }[f.art]][1], KIND[f.art]], [FCT.pin, P.areas[f.area].name], f.drin ? [INF.in, seat(f)] : [SYM_BANK, seat(f)]])}<p><strong>${{ open: "Hat gerade offen", closed: "Gerade zu", unknown: "Öffnung unbekannt", plan: "Park ist geschlossen" }[s]}</strong></p><p class="muted">${esc(f.note)}</p>${f.pics ? `<p class="pl2">${[...f.pics].map(k => `<span>${pic(k)}${PIC[k][0]}</span>`).join("")}</p>` : ""}${pl ? `<p>Eingeplant: <strong>${pl.at ? `${pl.at} Uhr` : (x => x ? `gegen ${hm(x.s)} Uhr` : "Uhrzeit egal")(tour().items.find(x => x.id === pl.id))}, ${pl.min ? dur(pl.min) : "nur mitnehmen"}</strong>${pl.at ? "" : " (Uhrzeit egal, richtet sich nach eurem Plan)"}</p>` : ""}<div class="acts">${actBtn("mealat", id, INF.dt, pl ? "Ändern" : "Einplanen", pl ? "Geplantes Essen ändern" : "Essen hier einplanen", !!pl)}${actBtn("done", id, SYM.done, "Erledigt", "Erledigt", !!S.done[id], "done")}${hideBtn(id)}</div>${f.url ? `<div class="btns lnk">${f.menu ? ext(f.menu, f.mt) : ""}${ext(PARKURL + f.url, "Fotos und Angebot")}</div><p class="muted src">${f.menu ? `Öffnet die ${f.mt}, die der Park verlinkt, und seine Seite zum Lokal.` : "Öffnet die Seite des Parks. Eine Speisekarte gibt es dort für dieses Lokal nicht."} Dafür braucht ihr Netz.</p>` : ""}${rb.html}`, route: rb.cur, to: f };
 }
 function vWc(id) {
   const ws = nearWc(), w = ws.find(x => x.i === +id) || (id != null && id !== "" ? { ...P.wc[id], i: +id, name: "Toilette", wc: 1, m: walkM(me(), P.wc[id]) } : ws[0]), o = { mode: "walk", m: w.m, t: walkMin(w.m) }, rest = ws.filter(x => x.i !== w.i).slice(0, 3);
@@ -715,22 +757,26 @@ function clashes() {
   const s = nextShow(); if (!s) return [];
   return [...vlAll(), ...eatAll()].filter(f => clash(f, s.show, s)).map(f => `${f.kind === "eat" ? `Essen${f.any ? "" : ` bei ${esc(f.show.name)}`} (${f.t} Uhr, ${dur(f.stay)})` : `VirtualLine ${esc(f.show.name)} (${f.t} bis ${f.bt} Uhr)`} und ${esc(s.show.name)} (${s.t} Uhr) lassen sich kaum verbinden.`);
 }
+/* Kopf der Karte "Als Naechstes": Name, rechts Details und Abhaken als Symbole */
+const nextHead = (over, name, act, id, done) => `<div class="nh"><div><p class="muted">${over}</p><h2>${esc(name)}</h2></div><button type="button" class="nb" data-act="${act}" data-id="${id}" aria-label="Details zu ${esc(name)}" title="Details">${sym(SYM.info)}</button>${done ? `<button type="button" class="nb ok" data-act="done" data-id="${id}" aria-label="${esc(name)} erledigt" title="Erledigt">${sym(SYM.done)}</button>` : ""}</div>`;
+const eatBtn = p => `<button type="button" class="btn" data-act="${p.min ? "restgo" : "mealdone"}" data-id="${p.id}">${p.min ? "Wir essen jetzt" : "Erledigt"}</button>`; // nur mitnehmen: gleich abhaken
 function vNow() {
   if (S.brk) return vBreak();
   const rk = ranking(), n = now().m, op = isOpen(), sh = op ? nextFix() : null, vl = sh?.kind === "vl", all = P.rides.filter(r => S.wish[r.id]), dn = all.filter(r => S.done[r.id]).length;
   let h = "", route = null, to = null; const seen = op && askSeen(), old = op && askVl();
   if (old) h += `<div class="ask"><strong>${esc(RIDE[old.id].name)}: Eure VirtualLine bis ${old.b} Uhr ist vorbei. Seid ihr gefahren?</strong><div class="btns"><button type="button" class="btn" data-act="done" data-id="${old.id}">Ja, abhaken</button><button type="button" class="btn" data-act="vldel" data-id="${old.id}">Nein</button></div></div>`;
-  if (seen) h += `<div class="ask"><strong>Habt ihr „${esc(P.shows[seen.id].name)}“ um ${seen.t} gesehen?</strong><div class="btns"><button type="button" class="btn" data-act="seen" data-id="${seen.id}">Ja, abhaken</button><button type="button" class="btn" data-act="unseen" data-id="${seen.id}">Nein, später</button></div></div>`;
+  if (seen) h += `<div class="ask"><strong>Habt ihr „${esc(P.shows[seen.id].name)}“ um ${seen.t} gesehen?</strong><div class="btns"><button type="button" class="btn" data-act="seen" data-id="${seen.id}" data-t="${seen.t}">Ja, abhaken</button><button type="button" class="btn" data-act="unseen" data-id="${seen.id}">Nein, später</button></div></div>`;
   const pr = op && pauses().find(p => n >= p.m - REST_EARLY);
   if (pr) h += `<div class="ask"><strong>Zeit für eure Pause: ${pr.at} Uhr, ${dur(pr.min)}</strong><div class="btns"><button type="button" class="btn main" data-act="restgo" data-id="${pr.id}">Pause starten</button><button type="button" class="btn" data-act="restskip" data-id="${pr.id}">Auslassen</button></div></div>`;
   const bad = clashes()[0]; if (op && bad) h += `<div class="alert"><strong>Das wird zeitlich eng</strong><br>${bad}</div>`;
   const fm = op && !ahead() && tour().items[0]; // Essen ohne feste Uhrzeit ist laut Plan jetzt dran
-  if (fm?.k === "eat" && !fm.p.at && !fm.over) h += `<div class="ask"><strong>${fm.x ? `Jetzt passt ${esc(fm.x.name)} gut` : "Jetzt passt eine Essenspause gut"}</strong><p class="muted">${fm.x ? `${viaTxt(fm.tr)}, ` : ""}${dur(fm.p.min)} eingeplant. Fahrt ihr erst weiter, rückt das Essen nach hinten.</p><div class="btns"><button type="button" class="btn main" data-act="${fm.x ? "place" : "eat"}" data-id="${fm.p.f}">${fm.x ? "Weg zeigen" : "Lokal aussuchen"}</button><button type="button" class="btn" data-act="restgo" data-id="${fm.id}">Wir essen jetzt</button><button type="button" class="btn" data-act="restskip" data-id="${fm.id}">Auslassen</button></div></div>`;
+  if (fm?.k === "eat" && !fm.p.at && !fm.over) h += `<div class="ask"><strong>${fm.x ? `Jetzt passt ${esc(fm.x.name)} gut` : "Jetzt passt eine Essenspause gut"}</strong><p class="muted">${fm.x ? `${viaTxt(fm.tr)}, ` : ""}${fm.p.min ? `${dur(fm.p.min)} eingeplant` : "nur mitnehmen"}. Fahrt ihr erst weiter, rückt das Essen nach hinten.</p><div class="btns"><button type="button" class="btn main" data-act="${fm.x ? "place" : "eat"}" data-id="${fm.p.f}">${fm.x ? "Weg zeigen" : "Lokal aussuchen"}</button>${eatBtn(fm.p)}<button type="button" class="btn" data-act="restskip" data-id="${fm.id}">Auslassen</button></div></div>`;
+  if (!op && logOf().length) h += `<div class="next" style="margin-bottom:12px"><p class="muted">Euer Tag im Park</p><h2>${tally(logOf())}</h2><div class="btns"><button type="button" class="btn main" data-act="day">Rückblick ansehen</button></div></div>`;
   const asks = h, go = rk.filter(x => !x.off), top = go[0], vlGo = vl && (n >= due(sh) || !top || top.late); // jetzt zur Reservierung
   if (vl && !vlGo) h += `<p class="muted" style="margin-bottom:10px">VirtualLine: ${esc(sh.show.name)}, ${sh.t} bis ${sh.bt} Uhr. Gegen ${hm(due(sh))} losgehen.</p>`;
   else if (sh?.kind === "eat") {
     const t = trip(sh), leave = sh.a - t.t, nm = esc(sh.show.name);
-    h += leave - n < 15 ? `<div class="ask"><strong>${sh.any ? `Zeit fürs Essen um ${sh.t} Uhr` : `${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${nm}, ${sh.t} Uhr`}</strong><div class="btns"><button type="button" class="btn main" data-act="${sh.any ? "eat" : "place"}" data-id="${sh.show.id}">${sh.any ? "Lokal aussuchen" : "Weg zeigen"}</button><button type="button" class="btn" data-act="restgo" data-id="${sh.id}">Wir essen jetzt</button><button type="button" class="btn" data-act="restskip" data-id="${sh.id}">Auslassen</button></div></div>`
+    h += leave - n < 15 ? `<div class="ask"><strong>${sh.any ? `Zeit fürs Essen um ${sh.t} Uhr` : `${leave <= n ? "Jetzt los" : `In ${mm(leave - n)} los`}: ${nm}, ${sh.t} Uhr`}</strong><div class="btns"><button type="button" class="btn main" data-act="${sh.any ? "eat" : "place"}" data-id="${sh.show.id}">${sh.any ? "Lokal aussuchen" : "Weg zeigen"}</button>${eatBtn(sh.p)}<button type="button" class="btn" data-act="restskip" data-id="${sh.id}">Auslassen</button></div></div>`
       : `<p class="muted" style="margin-bottom:10px">Essen um ${sh.t} Uhr${sh.any ? ", Lokal noch offen" : `: ${nm}. Spätestens ${hm(leave)} losgehen`}.</p>`;
   }
   else if (sh && !vl) {
@@ -740,7 +786,7 @@ function vNow() {
   }
   if (vlGo) {
     const t = trip(sh), wait = Math.round(due(sh) - n), last = sh.b - VL_BUFFER - t.t, st = stat(sh.show); route = t; to = sh.show;
-    h += `<div class="next"><p class="muted">Als Nächstes mit VirtualLine</p><h2>${esc(sh.show.name)}</h2><p class="sum"><strong>${sh.t} bis ${sh.bt} Uhr</strong>, ${esc(P.areas[sh.show.area].name)}. ${wait > 1 ? `${top ? `Vorher passt ${S.ord ? esc(top.r.name) : "keine Fahrt von deiner Liste"} ${S.ord ? "nicht mehr" : "mehr"} sicher hinein. ` : ""}Losgehen reicht um ${hm(due(sh))}.` : last >= n ? `Jetzt los, spätestens um ${hm(last)}.` : "Jetzt sofort los, es wird knapp."}${st.s === "down" || st.s === "closed" ? ` <span style="color:var(--warn)">Wird gerade als ${st.s === "down" ? "gestört" : "geschlossen"} gemeldet.</span>` : ""}</p>${steps(t, sh.show.name)}<div class="btns"><button type="button" class="btn main" data-act="done" data-id="${sh.id}">Erledigt</button><button type="button" class="btn" data-act="ride" data-id="${sh.id}">Details</button></div></div>`;
+    h += `<div class="next">${nextHead("Als Nächstes mit VirtualLine", sh.show.name, "ride", sh.id, 1)}<p class="sum"><strong>${sh.t} bis ${sh.bt} Uhr</strong>, ${esc(P.areas[sh.show.area].name)}. ${wait > 1 ? `${top ? `Vorher passt ${S.ord ? esc(top.r.name) : "keine Fahrt von deiner Liste"} ${S.ord ? "nicht mehr" : "mehr"} sicher hinein. ` : ""}Losgehen reicht um ${hm(due(sh))}.` : last >= n ? `Jetzt los, spätestens um ${hm(last)}.` : "Jetzt sofort los, es wird knapp."}${st.s === "down" || st.s === "closed" ? ` <span style="color:var(--warn)">Wird gerade als ${st.s === "down" ? "gestört" : "geschlossen"} gemeldet.</span>` : ""}</p>${steps(t, sh.show.name)}</div>`;
   }
   else if (!all.length) h += `<div class="next"><h2>Stell deine Wunschliste zusammen</h2><p>Markiere unter „Attraktionen“ alles mit einem Stern, was du fahren möchtest. Hier steht dann immer, was als Nächstes am besten passt.</p><div class="btns"><button type="button" class="btn main" data-tab="rides">Attraktionen auswählen</button></div></div>`;
   else if (!top) h += `<div class="next"><h2>${dn === all.length ? "Alles geschafft!" : "Gerade ist nichts davon offen"}</h2><p>${dn === all.length ? `Du hast alle ${dn} Wünsche abgehakt.` : "Sobald eine Attraktion deiner Liste öffnet, steht sie hier."}</p></div>`;
@@ -750,18 +796,17 @@ function vNow() {
   }
   else if (top.late) {
     const t = trip(sh); route = t; to = sh.show;
-    h = asks + `<div class="next"><p class="muted">Als Nächstes</p><h2>${esc(sh.show.name)}</h2><p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt ${S.ord ? `${esc(top.r.name)} nicht mehr` : "keine Fahrt von deiner Liste mehr"} sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns"><button type="button" class="btn" data-act="show" data-id="${sh.id}">Details</button>${skipBtn(sh)}</div></div>`;
+    h = asks + `<div class="next">${nextHead("Als Nächstes", sh.show.name, "show", sh.id)}<p class="sum">Beginn ${sh.t} Uhr, ${esc(sh.show.ort)}. Vorher passt ${S.ord ? `${esc(top.r.name)} nicht mehr` : "keine Fahrt von deiner Liste mehr"} sicher hinein.</p>${steps(t, sh.show.ort)}<div class="btns">${skipBtn(sh)}</div></div>`;
   }
   else {
     route = top.tr; to = top.r;
     const tx = top.st.w != null ? `${mm(top.tr.t)} Weg und ${top.st.w} Min warten` : `${mm(top.tr.t)} Weg${op ? ", keine Live-Wartezeit" : ""}`;
-    h += `<div class="next"><p class="muted">${op ? "Als Nächstes" : "Guter Start ab " + (me().kind === "start" ? "Haupteingang" : "hier")}</p><h2>${esc(top.r.name)}</h2><p class="sum">${esc(P.areas[top.r.area].name)}. ${tx}.${unfit(top.r) ? ` <span style="color:var(--warn)">${unfit(top.r)}.</span>` : ""}</p>${steps(top.tr, top.r.name, top.st.w != null ? `, dran gegen ${hm(n + top.total)}` : "")}<div class="btns"><button type="button" class="btn main" data-act="done" data-id="${top.r.id}">Erledigt</button><button type="button" class="btn" data-act="ride" data-id="${top.r.id}">Details</button></div></div>`;
+    h += `<div class="next">${nextHead(op ? "Als Nächstes" : "Guter Start ab " + (me().kind === "start" ? "Haupteingang" : "hier"), top.r.name, "ride", top.r.id, 1)}<p class="sum">${esc(P.areas[top.r.area].name)}. ${tx}.${unfit(top.r) ? ` <span style="color:var(--warn)">${unfit(top.r)}.</span>` : ""}</p>${steps(top.tr, top.r.name, top.st.w != null ? `, dran gegen ${hm(n + top.total)}` : "")}</div>`;
   }
   const rest = top?.late || vlGo ? go : go.slice(1), off = rk.filter(x => x.off);
   const nrOf = x => tour().nr.get(x.r)?.n ?? 999; rest.sort((a, b) => nrOf(a) - nrOf(b));
   const res = vlAll().filter(f => !(vlGo && f.id === sh.id));
   if (res.length) h += `<h3>Mit VirtualLine reserviert</h3><ul>${res.map(f => rideRow(f.show, { check: 1 })).join("")}</ul>`;
-  h += `<p style="margin-top:12px"><button type="button" class="btn" data-act="vl">VirtualLine eintragen</button>${all.length ? ` <button type="button" class="btn" data-tab="trip">Ganzen Plan ansehen</button>` : ""}</p>`;
   if (rest.length) h += `<h3>Danach laut Plan</h3><ul>${rest.map(x => rideRow(x.r, { check: 1, note: x.late ? "knapp vor dem Termin" : "" })).join("")}</ul>`;
   if (op) {
     const near = spont().slice(0, 3);
@@ -800,6 +845,7 @@ function vLines() {
 const back = '<button type="button" class="back" data-act="back">‹ Zurück</button>';
 /* Knopf mit Symbol und kurzem Wort darunter */
 const SYM = {
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.400v.1", edit: "M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19zM13.500 7l3.500 3.500",
   star: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.900L3.5 9.700l5.900-.8z", done: "M4.500 12.500l5 5L19.500 7", vl: "M4 6.500h16v3.500a2 2 0 0 0 0 4v3.500H4V14a2 2 0 0 0 0-4zM14 6.500v2M14 11v2M14 15.500v2",
   hide: "M3 3l18 18M9.900 5.700A9.500 9.500 0 0 1 12 5.500c5 0 8.300 4 9.500 6.500a14 14 0 0 1-2.800 3.700M6.300 7.300A14 14 0 0 0 2.500 12c1.200 2.500 4.500 6.500 9.500 6.500a9.600 9.600 0 0 0 4.500-1.100M9.900 9.900a3 3 0 0 0 4.200 4.200", show: "M2.500 12C3.700 9.500 7 5.500 12 5.500s8.300 4 9.500 6.500c-1.200 2.500-4.500 6.500-9.500 6.500S3.700 14.500 2.500 12zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
 };
@@ -883,16 +929,58 @@ function vArea(id) {
   const sh = showIds().filter(i => P.shows[i].area === id);
   return { h: `${back}<h2>${esc(a.name)}</h2><h3>Nächste Stationen</h3><ul>${st.map(({ s, m }) => `<li class="row"><button type="button" class="go" data-act="station" data-id="${s.id}"><span class="tx"><strong>${esc(s.name)}</strong><small><span class="via" style="--v:var(--${s.line})">${P.lines[s.line].name}</span>${s.area === id ? " · in diesem Bereich" : ""}</small></span><span class="w">${Math.max(1, Math.round(walkMin(m)))}<small>Min zu Fuß</small></span></button></li>`).join("")}</ul><h3>Attraktionen</h3><ul>${rs.map(r => rideRow(r)).join("")}</ul>${sh.length ? `<h3>Shows</h3>${sh.map(i => showCard(i)).join("")}` : ""}` };
 }
+/* Tagesrueckblick: was wann gemacht wurde, dazu der Weg auf der Karte. DAYNR = Nummern fuer die Marker */
+let DAYNR = new Map();
+const spot = y => RIDE[y.id] || P.shows[y.id] || FOOD[y.id] || null, byTime = d => logOf(d).map((y, i) => ({ ...y, i })).sort((a, b) => a.m - b.m);
+const dayName = d => d === "demo" ? "Testmodus" : new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(d + "T12:00:00Z"));
+const tally = x => { const c = k => x.filter(y => y.k === k).length, o = (n, a, z) => n && `${n} ${n === 1 ? a : z}`; return [o(c("ride"), "Attraktion", "Attraktionen"), o(c("show"), "Show", "Shows"), c("eat") && (c("eat") === 1 ? "einmal gegessen" : `${c("eat")}-mal gegessen`), o(c("rest"), "Pause", "Pausen")].filter(Boolean).join(", "); };
+/* Geplante Shows, deren Zeit heute vorbei ist und die noch niemand bestaetigt hat */
+const maybe = () => Object.keys(S.plan).filter(id => P.shows[id]).flatMap(id => timesOf(id).filter(t => S.plan[id].includes(t.t) && t.m + 5 <= now().m && !isNx(id, t.t)).map(t => ({ id, t: t.t }))).filter(x => isOpen() || timesToday());
+const dayBtn = () => { const x = logOf(), old = Object.keys(S.log).some(d => S.log[d].length); return x.length || old ? `<button type="button" class="btn slim" data-act="day">${x.length ? `Euer Tag bisher: ${tally(x)}` : "Frühere Tage ansehen"}</button>` : ""; };
+function vDay(id) {
+  const d = id || logDay(), x = byTime(d), today = d === logDay(), ask = today ? maybe() : [], old = Object.keys(S.log).filter(k => k !== d && k !== "demo" && S.log[k].length).sort().reverse(); DAYNR = new Map(); let n = 0;
+  const li = y => {
+    const s = spot(y), nr = s ? ++n : 0, nm = s?.name || (y.k === "rest" ? "Pause" : "Essen"); if (s && !DAYNR.has(s)) DAYNR.set(s, { n: nr, s: y.m });
+    const sub = [y.k === "show" ? s.ort : s && P.areas[s.area].name, y.k === "eat" && s && "Essen", y.e > y.m && (y.k === "show" ? `bis ${hm(y.e)}` : dur(y.e - y.m))].filter(Boolean).map(esc).join(" · ");
+    const pc = s?.img ? `<img src="bilder/${s.nr}.webp" alt="" width="56" height="56" decoding="async">` : sym(y.k === "ride" ? KSYM[s.art] : y.k === "show" ? FCT.ort : y.k === "eat" ? PIC.M[1] : SYM_BANK);
+    return `<li class="${y.k}"><span class="dz"><b>${hm(y.m)}</b>${nr ? `<i>${nr}</i>` : ""}</span><${s ? `button type="button" class="go" data-act="${{ ride: "ride", show: "show", eat: "place" }[y.k]}" data-id="${y.id}"` : `div class="go"`}><span class="dp">${pc}</span><span class="tx"><strong>${esc(nm)}</strong>${sub ? `<small>${sub}</small>` : ""}</span></${s ? "button" : "div"}><button type="button" class="ico" data-act="logedit" data-d="${d}" data-i="${y.i}" aria-label="${esc(nm)}, ${hm(y.m)}: Uhrzeit ändern oder entfernen">${sym(SYM.edit)}</button></li>`;
+  };
+  const rows = x.map(li).join(""), st = x.map(spot).filter(Boolean), m = st.reduce((a, s, i) => i ? a + walkM(st[i - 1], s) : 0, 0), last = Math.max(...x.map(y => y.e || y.m)), ph = [...new Set(st.filter(s => s.img))];
+  let h = `${back}<h2>${today ? "Euer Tag" : dayName(d)}</h2>` + (x.length ? `<p class="muted">${today ? `${dayName(d)}, ` : ""}${hm(x[0].m)} bis ${hm(last)} Uhr</p><p class="dsum"><strong>${tally(x)}</strong>${m > 200 ? `<br>Von Punkt zu Punkt etwa ${(m / 1000).toFixed(1).replace(".", ",")} km` : ""}</p><ol class="day">${rows}</ol>` : `<p style="margin-top:8px">${today ? "Hier entsteht euer Tagesrückblick. Hakt Attraktionen und Lokale ab, dann stehen sie hier mit Uhrzeit." : "Für diesen Tag ist nichts mehr eingetragen."}</p>`);
+  if (ask.length) h += `<h3>Auch gesehen?</h3>${ask.map(a => `<div class="dask"><span><strong>${esc(P.shows[a.id].name)}</strong><small class="muted">${a.t} Uhr</small></span><button type="button" class="btn" data-act="seen" data-id="${a.id}" data-t="${a.t}" aria-label="${esc(P.shows[a.id].name)} um ${a.t} gesehen">Ja</button><button type="button" class="btn" data-act="skip" data-id="${a.id}" data-t="${a.t}" aria-label="${esc(P.shows[a.id].name)} um ${a.t} nicht gesehen">Nein</button></div>`).join("")}`;
+  if (x.length) h += `<p class="muted src">Die Uhrzeit ist die, zu der ihr abgehakt habt. Mit dem Stift ändert ihr sie.</p>`;
+  if (old.length) h += `<h3>Frühere Tage</h3><ul>${old.map(k => `<li class="row"><button type="button" class="go" data-act="day" data-id="${k}"><span class="tx"><strong>${dayName(k)}</strong><small>${tally(S.log[k])}</small></span></button></li>`).join("")}</ul>`;
+  if (ph.length) h += `<details class="muted src"><summary>Fotonachweise</summary>${ph.map(s => `${esc(s.name)}: <a href="${esc(s.img.src)}" target="_blank" rel="noopener">${esc(s.img.by)}</a>, ${s.img.url ? `<a href="${esc(s.img.url)}" target="_blank" rel="noopener">${esc(s.img.lic)}</a>` : esc(s.img.lic)}`).join("<br>")}</details>`;
+  return { h, day: st };
+}
+/* Weg des Tages auf der Karte, entlang der Fusswege */
+function drawDay(st, fit) {
+  const ll = st.slice(1).flatMap((s, i) => pathLL(st[i], s)); if (ll.length) for (const [c, w] of [["l-case", 8], ["l-day", 4]]) Lf.polyline(ll, { className: c, weight: w, lineCap: "round", interactive: false }).addTo(routeLy);
+  if (fit && st.length) map.fitBounds(Lf.latLngBounds(st.map(s => s.ll)).pad(.12), { ...pad(), maxZoom: 18 });
+}
+/* Uhrzeit eines Eintrags aendern oder ihn entfernen */
+function drawLog(d, i) {
+  const y = logOf(d)[i]; if (!y) return; $("#dlg-t").textContent = spot(y)?.name || (y.k === "rest" ? "Pause" : "Essen");
+  $("#dlg-body").innerHTML = `<fieldset><legend><label for="lt">Uhrzeit</label></legend><input id="lt" type="time" value="${hm(y.m)}"></fieldset><p id="le" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="logsave" data-d="${d}" data-i="${i}">Speichern</button><button type="button" class="btn" data-act="logdel" data-d="${d}" data-i="${i}">Aus dem Rückblick entfernen</button></div>`;
+  $("#dlg").showModal();
+}
+function saveLog(d, i, del) {
+  const o = { log: S.log, done: S.done }, y = logOf(d)[i], v = $("#lt").value.slice(0, 5), m = v && mins(v), err = del ? "" : !v ? "Trage eine Uhrzeit ein." : d === logDay() && m > now().m ? "Diese Uhrzeit kommt erst noch." : "";
+  if (err) { $("#le").textContent = err; $("#le").hidden = false; return; }
+  logSet(del ? logOf(d).filter(z => z !== y) : logOf(d).map(z => z === y ? { ...y, m, ...(y.e ? { e: y.e + m - y.m } : {}) } : z), d); if (!del && d === logDay() && S.done[y.id]) S.done = { ...S.done, [y.id]: v };
+  save(); $("#dlg").close(); update(); toast(del ? "Aus dem Rückblick entfernt." : "Uhrzeit geändert.", "Rückgängig", () => { Object.assign(S, o); save(); update(); });
+}
 function render(fit) {
   const b = $("#body"), top = b.scrollTop, side = $(".pf")?.scrollLeft;
-  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench, wc: vWc, vls: vVls, wx: vWx }[view.k](view.id) : { now: vNow, trip: vPlan, rides: vRides, shows: vShows, lines: vLines }[tab]();
+  const v = view ? { ride: vRide, show: vShow, station: vStation, area: vArea, place: vPlace, bench: vBench, wc: vWc, vls: vVls, wx: vWx, day: vDay }[view.k](view.id) : { now: vNow, trip: vPlan, rides: vRides, shows: vShows, lines: vLines }[tab]();
   $("#tools").hidden = !!view || tab !== "rides";
   b.innerHTML = v.h; if (side && $(".pf")) $(".pf").scrollLeft = side; b.scrollTop = fit === undefined ? top : 0;
   document.querySelectorAll("#tabs button").forEach(x => x.dataset.tab === tab && !view ? x.setAttribute("aria-current", "page") : x.removeAttribute("aria-current"));
-  goal = v.to || (view || tab !== "now" ? vNow().to : null) || null;
-  drawRoute(v.route, v.to, fit === true && !!view);
+  goal = v.day ? null : v.to || (view || tab !== "now" ? vNow().to : null) || null;
+  drawRoute(v.route, v.to, fit === true && !!view); if (v.day) drawDay(v.day, fit === true);
 }
 function drawChips() { $("#chips").innerHTML = `<button type="button" class="chip" data-act="sort">${SORT[sort]} ⇅</button>` + Object.entries(FILT).map(([k, v]) => `<button type="button" class="chip" data-act="filter" data-f="${k}" aria-pressed="${filter === k}">${v}</button>`).join(""); }
+const drawLayers = () => document.querySelectorAll("#ctrl [data-k]").forEach(x => x.setAttribute("aria-pressed", !!S.set[x.dataset.k]));
 function drawStatus() {
   const h = hours(), m = now().m, op = isOpen(); let a, b;
   if (S.set.demo) { a = `Testmodus, ${hm(m)} Uhr`; b = '<span class="bad">Wartezeiten sind ausgedacht</span>'; }
@@ -904,7 +992,14 @@ function drawStatus() {
   const p = me().kind; b += `<br><span>${gpsErr || (p === "gps" ? `GPS auf ${Math.round(gps.acc)} m genau` : p === "man" ? "Standort von Hand gesetzt" : gps ? "Nicht im Park, Start: Haupteingang" : "Start: Haupteingang, GPS aus")}</span>`;
   $("#status").innerHTML = `<strong>${a}</strong><span>${b}</span>`;
 }
-function update(fit) { TOUR = null; if (!view) trail = []; $("#body").classList.toggle("in", !!view); navSoon(); $("#vl").classList.toggle("on", view?.k === "vls"); $("#wc").classList.toggle("on", view?.k === "wc"); $("#eat").classList.toggle("on", !!S.brk && !resting() && view?.k !== "wc" && view?.k !== "vls"); $("#pause").classList.toggle("on", resting() && view?.k !== "wc" && view?.k !== "vls"); drawStatus(); drawWx(); render(fit); flash(); drawMap(); }
+/* Knoepfe am Kartenrand und Wetter: markiert = offen, noch einmal tippen schliesst. barFrom = Reiter und Bogen vor dem Oeffnen, dorthin geht es zurueck */
+const BAR = { vls: "#vl", wc: "#wc", wx: "#wx", pause: "#pause", eat: "#eat" }; let barFrom = null;
+const barOn = a => a === "pause" || a === "eat" ? !!S.brk && resting() === (a === "pause") && !["wc", "vls", "wx"].includes(view?.k) : view?.k === a, barAny = () => Object.keys(BAR).some(barOn);
+function barClose(a) {
+  const f = barFrom, brk = a === "pause" || a === "eat"; if (brk) { view = null; if (f) tab = f.tab; endBrk(true); save(); moved(); } else while (view?.k === a) goBack();
+  if (f?.snap === 0) setSheet(0); if (brk) fitPark();
+}
+function update(fit) { TOUR = null; if (!view) trail = []; $("#body").classList.toggle("in", !!view); navSoon(); for (const a in BAR) { const x = $(BAR[a]), on = barOn(a); x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); } if (!barAny()) barFrom = null; drawStatus(); drawWx(); render(fit); flash(); drawMap(); }
 function open(v, fit = true) {
   routeMode = "best"; hourSel = null; const same = view && view.k === v.k && view.id === v.id; if (!view) mainTop = $("#body").scrollTop; else if (inSheet && !same) trail.push({ v: view, top: $("#body").scrollTop });
   view = v; if (snap === 0) setSheet(1); update(fit); if (v.k === "area" && fit) map.fitBounds(areaLy[v.id].getBounds().pad(.1), pad());
@@ -953,7 +1048,7 @@ function toast(txt, label, fn, ms) {
 const snaps = () => { const h = innerHeight; return [28, Math.round(h * .42), Math.round(h * .84) - 58]; };
 let snap = 1;
 const sheetH = () => wide() ? 0 : snaps()[snap];
-function setSheet(i) { snap = i; $("#sheet").classList.toggle("zu", i === 0); queueMicrotask(flash); document.documentElement.style.setProperty("--sheet", snaps()[i] + "px"); }
+function setSheet(i) { snap = i; $("#sheet").classList.toggle("zu", i === 0); queueMicrotask(flash); document.documentElement.style.setProperty("--sheet", snaps()[i] + "px"); limit(); }
 {
   const g = $("#grip"), sh = $("#sheet"); let y0 = null, h0, mv = false;
   g.addEventListener("pointerdown", e => { mv = false; if (wide()) return; sh.classList.remove("zu"); y0 = e.clientY; h0 = sh.offsetHeight; mv = false; g.setPointerCapture(e.pointerId); });
@@ -1020,9 +1115,9 @@ function drawMeal(id, food = "") {
   $("#dlg-t").textContent = "Essen einplanen";
   const grp = Object.entries({ R: "Restaurants", C: "Cafés und Bars", S: "Imbisse" }).map(([k, t]) => `<optgroup label="${t}">${P.food.filter(f => f.art === k && (f.id === sel || (!f.zu && !S.hide[f.id]))).sort((a, b) => a.name.localeCompare(b.name, "de")).map(f => `<option value="${f.id}" ${f.id === sel ? "selected" : ""}>${esc(f.name)} (${esc(P.areas[f.area].name)})</option>`).join("")}</optgroup>`).join("");
   $("#dlg-body").innerHTML = `<fieldset><legend><label for="mf">Wo?</label></legend><select id="mf"><option value="">Noch offen, entscheiden wir unterwegs</option>${grp}</select><p id="mn" class="muted" style="margin-top:6px">${mealNote(sel)}</p></fieldset>
-  <fieldset><legend>Wann?</legend><div class="two"><label id="mal" ${any ? "hidden" : ""}>um <input id="ma" type="time" value="${p?.at || "12:30"}"></label><label>für <select id="mm">${[15, 20, 30, 45, 60, 75, 90, 120].map(x => `<option value="${x}" ${x === min ? "selected" : ""}>${dur(x)}</option>`).join("")}</select></label></div><label class="sw"><span>Uhrzeit egal<small>Zum Beispiel für einen Snack</small></span><input type="checkbox" id="mx" ${any ? "checked" : ""}></label></fieldset>
+  <fieldset><legend>Wann?</legend><div class="two"><label id="mal" ${any ? "hidden" : ""}>um <input id="ma" type="time" value="${p?.at || "12:30"}"></label><label>für <select id="mm">${[0, 5, 10, 15, 20, 30, 45, 60, 75, 90, 120].map(x => `<option value="${x}" ${x === min ? "selected" : ""}>${dur(x)}</option>`).join("")}</select></label></div><p class="muted" style="margin-top:6px">0 Min heißt: am Stand mitnehmen und gleich weiter.</p><label class="sw"><span>Uhrzeit egal<small>Zum Beispiel für einen Snack</small></span><input type="checkbox" id="mx" ${any ? "checked" : ""}></label></fieldset>
   <p id="mw" class="muted" style="margin-top:12px">${whenNote(any)}</p>
-  <p id="me" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="mealsave" data-id="${p ? id : ""}">Speichern</button>${p ? `<button type="button" class="btn" data-act="restdel" data-id="${id}">Entfernen</button>` : ""}${p && FOOD[p.f] ? `<button type="button" class="btn" data-act="mealgo" data-id="${p.f}">Lokal ansehen</button>` : ""}</div>`;
+  <p id="me" class="alert" role="alert" hidden></p><div class="btns" style="margin:18px 0 6px"><button type="button" class="btn main" data-act="mealsave" data-id="${p ? id : ""}">Speichern</button>${p && !ahead() ? `<button type="button" class="btn" data-act="mealdone" data-id="${id}">Erledigt</button>` : ""}${p ? `<button type="button" class="btn" data-act="restdel" data-id="${id}">Entfernen</button>` : ""}${p && FOOD[p.f] ? `<button type="button" class="btn" data-act="mealgo" data-id="${p.f}">Lokal ansehen</button>` : ""}</div>`;
 }
 function saveMeal(id) {
   const any = $("#mx").checked, at = any ? "" : $("#ma").value.slice(0, 5), min = +$("#mm").value, f = $("#mf").value, h = hours(tourDay()) || { o: 660, c: 1140 }, m = at && mins(at);
@@ -1040,7 +1135,7 @@ const code = id => RIDE[id]?.nr ?? id.slice(0, 8);
 const byCode = Object.fromEntries([...P.rides.map(r => r.id), ...Object.keys(P.shows), ...P.food.map(f => f.id)].map(id => [code(id), id]));
 const shareHash = () => "#w=" + Object.entries(S.wish).filter(([k]) => RIDE[k]).map(([k, w]) => code(k) + (w === 2 ? "!" : "")).join(",")
   + "&s=" + Object.entries(S.plan).map(([k, t]) => code(k) + "@" + t.join("_")).join(",")
-  + "&d=" + Object.entries(S.done).filter(([k]) => RIDE[k]).map(([k, t]) => code(k) + "@" + t).join(",")
+  + "&d=" + Object.entries(S.done).filter(([k]) => RIDE[k] || FOOD[k]).map(([k, t]) => code(k) + "@" + t).join(",")
   + "&h=" + Object.keys(S.hide).filter(nameOf).map(code).join(",") + "&v=" + vlAll().map(f => code(f.id) + "@" + f.t + "_" + f.bt).join(",") + "&o=" + (S.ord || []).map(k => RIDE[k] ? S.wish[k] && code(k) : (i => i >= 0 && "~" + i)(S.rest.filter(p => p.dn !== now().d).findIndex(p => p.id === k))).filter(Boolean).join(",") + "&p=" + S.rest.filter(p => p.dn !== now().d).map(p => (p.at || "0") + "_" + p.min + (p.eat ? "_" + (p.f ? code(p.f) : "-") : "")).join(",") + "&t=" + Math.floor(Date.now() / 60000).toString(36);
 const shareUrl = () => location.href.split("#")[0] + shareHash();
 function importHash(txt) {
@@ -1049,7 +1144,7 @@ function importHash(txt) {
   const list = k => (q[k] || "").split(",").filter(Boolean), n = { wish: {}, plan: {}, done: {}, hide: {}, vl: {} };
   for (const c of list("w")) { const id = byCode[c.replace("!", "")]; if (RIDE[id]) n.wish[id] = c.endsWith("!") ? 2 : 1; }
   for (const c of list("s")) { const [k, t] = c.split("@"), id = byCode[k]; if (P.shows[id] && /^\d\d:\d\d(_\d\d:\d\d)*$/.test(t)) n.plan[id] = t.split("_"); }
-  for (const c of list("d")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id]) n.done[id] = /^\d\d:\d\d$/.test(t) ? t : "00:00"; }
+  for (const c of list("d")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id] || FOOD[id]) n.done[id] = /^\d\d:\d\d$/.test(t) ? t : "00:00"; }
   for (const c of list("h")) if (byCode[c]) n.hide[byCode[c]] = 1;
   const at = /^[0-9a-z]{5,6}$/.test(q.t) ? parseInt(q.t, 36) * 60000 : 0;
   for (const c of list("v")) { const [k, t] = c.split("@"), id = byCode[k]; if (RIDE[id] && /^\d\d:\d\d_\d\d:\d\d$/.test(t)) n.vl[id] = { d: at ? berlin(at).d : real().d, a: t.slice(0, 5), b: t.slice(6) }; }
@@ -1062,7 +1157,7 @@ function importHash(txt) {
   $("#toast").replaceChildren();
   const one = (x, a, z) => `${x} ${x === 1 ? a : z}`;
   toast(`Stand${when} übernehmen? Ersetzt deinen: ${one(c(n.wish), "Wunsch", "Wünsche")}, ${c(n.done)} besucht, ${one(c(n.plan), "Show", "Shows")}, ${c(n.hide)} ausgeblendet${c(n.vl) ? `, ${c(n.vl)} VirtualLine` : ""}${n.rest.some(p => !p.eat) ? `, ${one(n.rest.filter(p => !p.eat).length, "Pause", "Pausen")}` : ""}${n.rest.some(p => p.eat) ? `, ${n.rest.filter(p => p.eat).length} Essen` : ""}.`, "Übernehmen", () => {
-    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl, ord: S.ord, rest: S.rest }; Object.assign(S, n); if (timesToday()) for (const k in S.plan) for (const t of S.plan[k]) if (mins(t) <= now().m) S.nx[k + "@" + t] ||= now().d; save(); update();
+    const o = { wish: S.wish, plan: S.plan, done: S.done, hide: S.hide, vl: S.vl, ord: S.ord, rest: S.rest, log: S.log }; Object.assign(S, n); if (q.d != null && b?.d === real().d && !S.set.demo) logSet([...logOf().filter(y => y.k === "show" || y.k === "rest" || !y.id), ...Object.entries(n.done).filter(x => x[1] !== "00:00").map(([id, t]) => ({ k: RIDE[id] ? "ride" : "eat", id, m: mins(t) }))]); if (timesToday()) for (const k in S.plan) for (const t of S.plan[k]) if (mins(t) <= now().m) S.nx[k + "@" + t] ||= now().d; save(); update();
     toast("Stand übernommen.", "Rückgängig", () => { Object.assign(S, o); save(); update(); });
   }, 120000);
   return true;
@@ -1077,30 +1172,38 @@ dark.addEventListener("change", theme);
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act],[data-tab]"); if (!b) return;
   const { act, id, tab: tb } = b.dataset;
-  if (tb) { tab = tb; view = null; if (S.brk) { S.last = S.brk; S.brk = null; save(); moved(); } if (snap === 0) setSheet(1); update(false); if (tb === "trip") fitPark(); return; }
+  if (tb) { tab = tb; view = null; if (S.brk) { endBrk(true); save(); moved(); } if (snap === 0) setSheet(1); update(false); if (tb === "trip") fitPark(); return; }
+  if (BAR[act] && b.closest("#ctrl,#head")) { if (barOn(act)) return snap ? barClose(act) : setSheet(1); if (!barAny()) barFrom = { snap, tab }; } // zugeklappt: erst wieder zeigen
   if (act === "wish") { const w = S.wish[id]; delete S.hide[id]; if (!w) S.wish[id] = 1; else if (w === 1) S.wish[id] = 2; else delete S.wish[id]; save(); update(); }
-  else if (act === "done") {
-    const o = S.done[id], w = S.wish[id], v = S.vl[id]; if (o) delete S.done[id]; else { delete S.vl[id]; S.done[id] = hm(now().m); S.wish[id] ||= 1; }
-    save(); if (view && view.k !== "vls" && !o) { view = null; tab = "now"; } update(o ? undefined : false);
-    if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; if (v) S.vl[id] = v; if (!w) delete S.wish[id]; save(); update(); });
+  else if ((act === "done" && FOOD[id] && !S.done[id]) || act === "mealdone") {
+    const p = act === "mealdone" ? S.rest.find(p => p.id === id) : ahead() ? null : mealOf(id), f = act === "done" ? id : p?.f, undo = eaten(f, p);
+    save(); if ($("#dlg").open) $("#dlg").close(); view = null; tab = "now"; update(false); toast(`${FOOD[f]?.name || "Essen"} abgehakt.`, "Rückgängig", undo);
   }
-  else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench" || act === "wc" || act === "vls" || act === "wx") open({ k: act, id });
+  else if (act === "done") {
+    const o = S.done[id], w = S.wish[id], v = S.vl[id], lg = S.log; if (o) { delete S.done[id]; logDrop(id); } else { delete S.vl[id]; S.done[id] = hm(now().m); S.wish[id] ||= 1; logPut({ k: "ride", id, m: minNow() }); }
+    save(); if (view && view.k !== "vls" && !o) { view = null; tab = "now"; } update(o ? undefined : false);
+    if (!o) toast(`${RIDE[id].name} abgehakt.`, "Rückgängig", () => { delete S.done[id]; S.log = lg; if (v) S.vl[id] = v; if (!w) delete S.wish[id]; save(); update(); });
+  }
+  else if (act === "ride" || act === "show" || act === "station" || act === "place" || act === "bench" || act === "wc" || act === "vls" || act === "wx" || act === "day") open({ k: act, id });
+  else if (act === "logedit") drawLog(b.dataset.d, +b.dataset.i);
+  else if (act === "logsave" || act === "logdel") saveLog(b.dataset.d, +b.dataset.i, act === "logdel");
   else if (act === "back") goBack();
   else if (act === "hour") { hourSel = +b.dataset.h; render(); $(`#body [data-h="${hourSel}"]`)?.focus({ preventScroll: true }); }
-  else if (act === "mode") { routeMode = b.dataset.m; render(true); }
+  else if (act === "mode") { routeMode = b.dataset.m; render(true); drawMap(); }
+  else if (act === "layer") { const k = b.dataset.k; S.set[k] = !S.set[k]; save(); drawLayers(); drawMap(); }
   else if (act === "plan") { const t = b.dataset.t, x = S.plan[id] || [], add = !x.includes(t), n = add ? [...x, t].sort() : x.filter(y => y !== t), late = add && timesToday() && mins(t) <= now().m;
     if (n.length) S.plan[id] = n; else delete S.plan[id]; delete S.nx[id + "@" + t]; if (late) S.nx[id + "@" + t] = now().d; delete S.hide[id]; save(); update();
     if (late) toast(`${t} Uhr ist heute vorbei. Für den nächsten Tag vorgemerkt.`); }
   else if (act === "skip" || act === "seen" || act === "unseen") {
-    const old = S.plan[id], m = now().m, n = act === "seen" ? nxOnly(id) : old.filter(t => isNx(id, t) || (act === "skip" ? t !== b.dataset.t : mins(t) > m)), nx = n.find(t => mins(t) > m);
+    const old = S.plan[id], lg = S.log, m = now().m, st = act === "seen" && mins(b.dataset.t); if (act === "seen") logPut({ k: "show", id, m: st, e: timesOf(id).find(x => x.m === st)?.e }); const n = act === "seen" ? nxOnly(id) : old.filter(t => isNx(id, t) || (act === "skip" ? t !== b.dataset.t : mins(t) > m)), nx = n.find(t => mins(t) > m);
     if (n.length) S.plan[id] = n; else delete S.plan[id]; save(); update(false);
-    toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; save(); update(); });
+    toast(act === "seen" ? "Show abgehakt." : nx ? `Neuer Termin: ${nx} Uhr.` : "Show ausgelassen.", "Rückgängig", () => { S.plan[id] = old; S.log = lg; save(); update(); });
   }
-  else if (act === "pause" || act === "eat") { const eat = act === "eat"; if (!S.brk) { const l = S.last; S.brk = l && l.d === now().d && now().m - l.m < 60 && now().m >= l.m ? l : { d: now().d, m: now().m, mode: "rest", drin: false, pic: "" }; }
+  else if (act === "pause" || act === "eat") { const eat = act === "eat"; if (!S.brk) { const l = S.last; S.brk = l && l.d === now().d && now().m - (l.z ?? l.m) < 15 && now().m >= l.m ? l : { d: now().d, m: now().m, mode: "rest", drin: false, pic: "" }; }
     if (eat && resting()) S.brk.mode = "all"; else if (!eat) S.brk.mode = "rest"; if ($("#dlg").open) $("#dlg").close(); save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
   else if (act === "brk") { const k = b.dataset.k, v = b.dataset.v; if (k === "drin") S.brk.drin = !S.brk.drin; else S.brk[k] = k === "pic" && S.brk.pic === v ? "" : v; save(); update(); fitBreak(); }
   else if (act === "indoor") { Object.assign(S.brk, { mode: "all", drin: true, pic: "" }); save(); update(false); fitBreak(); }
-  else if (act === "brkend") { S.brk = S.last = null; save(); moved(); fitPark(); toast("Weiter geht’s."); }
+  else if (act === "brkend") { endBrk(); save(); moved(); fitPark(); toast("Weiter geht’s."); }
   else if (act === "hide") {
     const on = !S.hide[id], undo = setHide(id, on);
     if (on && view) goBack(); else update();
@@ -1137,7 +1240,7 @@ document.addEventListener("click", e => {
     const o = S.rest, wd = o.find(p => p.id === id)?.eat ? "Essen" : "Pause"; S.rest = act === "restdel" ? o.filter(p => p.id !== id) : o.map(p => p.id === id ? { ...p, dn: now().d } : p); save(); if ($("#dlg").open) $("#dlg").close(); update();
     toast(`${wd} ${act === "restdel" ? "entfernt" : "ausgelassen"}.`, "Rückgängig", () => { S.rest = o; save(); update(); });
   }
-  else if (act === "restgo") { const p = S.rest.find(p => p.id === id); S.rest = S.rest.map(x => x === p ? { ...x, dn: now().d } : x); S.brk = { d: now().d, m: now().m, mode: p.eat ? "all" : "rest", drin: false, pic: "", min: p.min }; save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
+  else if (act === "restgo") { const p = S.rest.find(p => p.id === id); S.rest = S.rest.map(x => x === p ? { ...x, dn: now().d } : x); S.brk = { d: now().d, m: now().m, mode: p.eat ? "all" : "rest", drin: false, pic: "", min: p.min }; if (p.eat) logPut({ k: "eat", id: p.f, m: minNow() }); save(); tab = "now"; view = null; if (snap !== 1) setSheet(1); moved(); fitBreak(); }
   else if (act === "showall") { showAll = !showAll; update(); }
   else if (act === "noflash") { flashSeen[flashId] = Date.now(); flashId = null; update(); }
   else if (act === "info") { const k = "i" + id; if (!expanded.delete(k)) expanded.add(k); render(); $(".mehr")?.focus({ preventScroll: true }); }
@@ -1171,7 +1274,7 @@ $("#dlg").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.m
 if (!("closedBy" in HTMLDialogElement.prototype)) $("#dlg").addEventListener("click", e => { const r = $("#dlg").getBoundingClientRect(); if (e.target === $("#dlg") && (e.clientY < r.top || e.clientY > r.bottom || e.clientX < r.left || e.clientX > r.right)) $("#dlg").close(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && age() > 1.5) refresh(); });
 addEventListener("online", refresh);
-addEventListener("resize", () => { setSheet(snap); map.invalidateSize(); });
+addEventListener("resize", () => { map.invalidateSize(); setSheet(snap); });
 setInterval(() => { if (!document.hidden) refresh(); }, 120000);
 setInterval(() => { if (!document.hidden) { TR = {}; update(); } }, 30000);
 
@@ -1183,8 +1286,8 @@ const TUT = [
   ["Was machen wir jetzt?", "Unter „Jetzt“ steht euer nächstes Ziel, passend zu Weg, Wartezeit und Shows. Die Karte zeigt, wie ihr hinkommt, zu Fuß oder mit der Bahn.", `<svg class="t-way" viewBox="0 0 260 110"><path class="ln" d="M28 84C80 84 70 34 128 40s50 44 98-10" pathLength="100"/><circle class="me" cx="28" cy="84" r="8"/><path class="fl" d="M226 30V8M226 8h18l-4 6 4 6h-18"/></svg>`],
   ["Shows", "Tippe alle Uhrzeiten an, die euch passen. Die App führt euch rechtzeitig hin. Graue Zeiten sind heute vorbei, die könnt ihr für den nächsten Tag vormerken.", `<div class="t-times"><span class="time past">12:30</span><span class="time pick">14:00</span><span class="time">15:30</span></div>`],
   ["Der Plan", "Unter „Plan“ steht der ganze Tag mit Uhrzeiten. Mit den Pfeilen verschiebt ihr Attraktionen. Pausen und Essen könnt ihr auch einplanen, Essen zur festen Uhrzeit oder mit „Uhrzeit egal“.", `<ol class="t-plan"><li><b>1</b><span>Mittagessen</span></li><li><b>2</b><span class="sw1">Achterbahn</span></li><li><b>3</b><span class="sw2">Karussell</span></li></ol>`],
-  ["Fertig oder nichts für euch?", "Mit „Erledigt“ hakt ihr eine Attraktion ab, mit „Ausblenden“ verschwindet sie aus Liste und Karte. „Mehr Infos“ zeigt, wer mitfahren darf.", `<div class="t-acts acts">${fakeAct(SYM.star, "Wunsch", "star on")}${fakeAct(SYM.done, "Erledigt", "done pulse")}${fakeAct(SYM.hide, "Ausblenden")}</div>`],
-  ["Unterwegs", "Am Kartenrand findet ihr die nächste Toilette, Sitzbänke für eine Pause, Essen und Trinken sowie eure VirtualLine-Zeiten. Mit eurem Standort stimmen die Wege genau. Er bleibt auf diesem Handy.", `<div class="t-side"><b>WC</b><b>${sym("M4.500 5h15v5h-15zM8 10v4M16 10v4M2.500 14h19M5.500 14v5.500M18.500 14v5.500")}</b><b>${pic("M")}</b><b>VL</b><b class="gp">${sym("M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 2v4M12 18v4M2 12h4M18 12h4")}</b></div>`],
+  ["Fertig oder nichts für euch?", "Mit „Erledigt“ hakt ihr Attraktionen und Lokale ab, daraus wird im Plan euer Tagesrückblick. „Ausblenden“ nimmt etwas aus Liste und Karte. „Mehr Infos“ zeigt, wer mitfahren darf.", `<div class="t-acts acts">${fakeAct(SYM.star, "Wunsch", "star on")}${fakeAct(SYM.done, "Erledigt", "done pulse")}${fakeAct(SYM.hide, "Ausblenden")}</div>`],
+  ["Unterwegs", "Am Kartenrand findet ihr Toiletten, Sitzbänke, Essen und eure VirtualLine-Zeiten. Zug und Flagge blenden Bahnlinien und Themenbereiche ein und aus. Mit eurem Standort stimmen die Wege genau. Er bleibt auf diesem Handy.", `<div class="t-side"><b>WC</b><b>${sym("M4.500 5h15v5h-15zM8 10v4M16 10v4M2.500 14h19M5.500 14v5.500M18.500 14v5.500")}</b><b>${pic("M")}</b><b>VL</b><b class="gp">${sym("M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM12 2v4M12 18v4M2 12h4M18 12h4")}</b></div>`],
 ];
 function tutorial(i = 0) {
   const d = $("#tut"), [t, x, pic] = TUT[i], last = i === TUT.length - 1;
@@ -1210,7 +1313,7 @@ async function keepPhotos() {
 /* ---------- Start ---------- */
 if (S.brk && S.brk.mode !== "rest" && !MODES.some(m => m[0] === S.brk.mode)) S.brk.mode = "all"; // aelterer Stand
 if (S.brk && (S.brk.d !== now().d || now().m - S.brk.m > 180 || now().m < S.brk.m)) S.brk = null; // alte Pause verfaellt
-theme(); setSheet(1); drawChips(); fitPark(); map.fire("zoomend"); update(false); refresh();
+theme(); setSheet(1); drawChips(); drawLayers(); fitPark(); map.fire("zoomend"); update(false); refresh();
 if (S.gps) startGps(false);
 const linked = location.hash.length > 1; takeHash();
 if (!linked && !localStorage.getItem("pb-tut")) tutorial(); // beim ersten Start, aber nicht ueber einem geteilten Stand
