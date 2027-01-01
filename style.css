@@ -355,10 +355,13 @@ label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
 .t-star span{position:absolute;left:0;right:0;bottom:0;opacity:0;animation:t-w1 4.500s infinite}.t-star .w2{animation-name:t-w2}
 .t-way{width:88%}.t-way .ln{stroke:var(--near);stroke-width:6;stroke-dasharray:100;animation:t-draw 3s infinite}.t-way .me{fill:var(--ep);stroke:var(--bg);stroke-width:3}.t-way .fl{stroke-width:3;fill:var(--gold)}
 .t-times{display:flex;gap:8px}.t-times .time{display:grid;place-items:center;background-color:var(--bg)}.t-times .pick{animation:t-pick 3s infinite}
-.t-plan{width:190px;display:grid;gap:6px}.t-plan li{display:flex;gap:10px;align-items:center;height:36px;padding:0 10px;border-radius:10px;background:var(--bg);font-weight:600;font-size:14.500px}.t-plan b{color:var(--accent)}
-.t-plan .sw1{animation:t-dn 4s infinite}.t-plan .sw2{animation:t-up 4s infinite}
-.t-acts{width:270px;margin:0}.t-acts .pulse{animation:t-done 3s infinite}
-.t-side{display:flex;gap:clamp(4px,1.8vw,7px)}.t-side b{width:clamp(38px,11.500vw,44px);height:48px;border-radius:13px;background:var(--bg);display:grid;place-items:center}.t-side svg{width:25px;height:25px}.t-side .gp{color:var(--ep);animation:t-soft 2s infinite}
+.t-ran{display:flex;gap:clamp(6px,3vw,18px)}.t-ran li{width:52px;display:grid;justify-items:center;gap:8px;font-size:12px;font-weight:600;animation:t-pop .45s var(--d) both}
+.t-ran .tm{position:relative;translate:none;animation:none;box-sizing:border-box;width:42px;height:42px}.tm.t-w{border:3px solid var(--gold)}.tm.t-k{background:var(--bg);color:var(--near);border:2.5px solid var(--near);font-size:18px}.tm i{font-style:normal}.tm sup{font-size:.68em;line-height:0;vertical-align:.5em;margin-left:1px;font-weight:800}
+.tm u{position:absolute;top:-9px;left:-10px;height:20px;padding:0 5px;border-radius:99px;border:1.5px solid var(--near);background:var(--bg);color:var(--near);font-size:12px;line-height:17px;text-decoration:none}
+.t-sum{display:flex;gap:clamp(8px,3vw,16px);padding:14px clamp(10px,3.500vw,16px);border-radius:14px;background:var(--bg);font-size:12.5px;font-weight:600}.t-sum span{display:grid;justify-items:center;gap:6px;animation:t-pop .45s var(--d) both}.t-sum svg{height:28px;stroke-width:2}.t-sum .fl2{fill:currentColor;stroke:none}
+.t-day{width:200px;display:grid;gap:5px}.t-day li{display:flex;gap:9px;align-items:center;height:clamp(30px,5dvh,38px);padding:0 10px;border-radius:10px;background:var(--bg);font-weight:600;font-size:14px;animation:t-pop .45s var(--d) both}.t-day b{color:var(--accent);font-variant-numeric:tabular-nums}.t-day svg{width:19px;height:19px}
+.t-me{position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px;border-radius:50%;background:var(--ep);border:3px solid var(--bg);box-shadow:0 1px 4px #0005}.t-me::after{content:"";position:absolute;inset:-14px;border:3px solid var(--ep);border-radius:50%;animation:t-ring 2s infinite both}
+.tut-pic .sl{display:none}.t-side{display:flex;gap:clamp(4px,1.8vw,7px)}.t-side b{width:clamp(34px,10.500vw,44px);height:48px;border-radius:13px;background:var(--bg);display:grid;place-items:center}.t-side svg{width:25px;height:25px}.t-side .gp{color:var(--ep);animation:t-soft 2s infinite}
 @keyframes t-pop{from{opacity:0;transform:scale(.4)}}
 @keyframes t-ring{from{opacity:1;transform:scale(.8)}to{opacity:0;transform:scale(1.350)}}
 @keyframes t-star{0%,18%{fill:#0000;color:var(--ink2)}26%,56%{fill:var(--gold);color:var(--gold)}64%,94%{fill:var(--gold);color:var(--ink)}}
@@ -366,9 +369,6 @@ label.sw input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
 @keyframes t-w2{0%,60%,100%{opacity:0}68%,92%{opacity:1}}
 @keyframes t-draw{0%{stroke-dashoffset:100}65%,100%{stroke-dashoffset:0}}
 @keyframes t-pick{0%,35%{background-color:var(--bg);color:var(--ink)}45%,100%{background-color:var(--gold);color:#241a00}}
-@keyframes t-dn{0%,30%{transform:none}50%,100%{transform:translateY(42px)}}
-@keyframes t-up{0%,30%{transform:none}50%,100%{transform:translateY(-42px)}}
-@keyframes t-done{0%,35%{background:var(--bg);color:var(--ink)}45%,100%{background:var(--accent);color:var(--onaccent)}}
 @keyframes t-soft{50%{opacity:.4}}
 @media (prefers-reduced-motion:reduce){.tut-pic *,.tut-pic ::after{animation:none!important}.t-star svg{fill:var(--gold);color:var(--gold)}.t-star .w1{opacity:1}.t-times .pick{background:var(--gold);color:#241a00}#sheet{transition:none}#flash,.mk.hot::before{animation:none}}
 /* Karte "Als Naechstes": Details und Abhaken als Symbole */
