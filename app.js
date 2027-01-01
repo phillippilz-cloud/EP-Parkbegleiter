@@ -1156,7 +1156,25 @@ let tt;
 function toast(txt, label, fn, ms) {
   const d = document.createElement("div"); d.append(txt);
   if (label) { const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.onclick = () => { fn(); d.remove(); }; d.append(b); if (ms) { const x = document.createElement("button"); x.type = "button"; x.textContent = "Nein"; x.onclick = () => d.remove(); d.append(x); } } else d.style.paddingRight = "16px";
-  const box = $("#toast"); while (box.children.length > 1) box.firstChild.remove(); box.append(d); setTimeout(() => d.remove(), ms || (label ? 9000 : 5000));
+  const box = $("#toast"); while (box.children.length > 1) box.firstChild.remove(); box.append(d); setTimeout(() => d.remove(), ms || (label ? 9000 : 5000)); return d;
+}
+
+/* Frage in einer Meldung (d aus toast): verschwindet nach 5 Sekunden von selbst, der Rest der Meldung bleibt. Aeltere Meldungen weichen */
+function toastAsk(d, q, fn) {
+  const s = document.createElement("span"), btn = (l, f) => { const b = document.createElement("button"); b.type = "button"; b.textContent = l; b.onclick = f; return b; };
+  while (d.previousSibling) d.previousSibling.remove(); s.className = "tq"; s.append(q, btn("Ja", () => { d.remove(); fn(); }), btn("Nein", () => s.remove())); d.classList.add("ask"); d.append(s); setTimeout(() => s.remove(), 5000);
+}
+/* Beste Reihenfolge suchen. ask = nach "Erledigt" angeboten: Fortschritt steht dann in einer Meldung, weil der Plan nicht offen sein muss */
+function reorder(ask) {
+  if (searching) return; searching = true; const b = $("#body [data-act=best]"), info = ask && toast("Plan wird neu berechnet …", null, null, 15000); if (b) b.disabled = true;
+  const say = t => { const x = $("#body [data-act=best] span"); if (x) x.textContent = t; if (info) info.firstChild.data = `Plan wird neu berechnet … ${t.includes("%") ? t : ""}`; }; say("Sucht …"); const key = () => JSON.stringify([S.wish, S.done, S.hide, S.plan, S.vl, S.rest, S.ord, S.tday, S.set, S.runs]), k = key(), o = S.ord;
+  bestOrder(null, p => searching && say(`${Math.round(p * 100)} %`)).then(r => {
+    searching = false; info?.remove(); const a = r.old, z = r.T; update(); if (key() !== k) return ask ? toast("Inzwischen hat sich euer Plan geändert.", "Neu berechnen", () => reorder(true)) : toast("Du hast währenddessen etwas geändert. Bitte noch einmal suchen.");
+    if (r.win < 2) return toast("Deine Reihenfolge ist schon die beste, die ich finde.");
+    S.ord = [...r.ids, ...a.skip.map(x => x.id)]; save(); update();
+    const late = T => T.items.filter(x => x.over).length, w = late(a) - late(z);
+    toast(`Neue Reihenfolge: ${[w > 0 && `${w} ${w === 1 ? "Punkt passt" : "Punkte passen"} mehr in den Tag`, a.total - z.total >= 2 && `${dur(a.total - z.total)} kürzer`, a.walk - z.walk >= 2 && `${dur(a.walk - z.walk)} weniger Weg`, a.queue - z.queue >= 2 && `${dur(a.queue - z.queue)} weniger anstehen`].filter(Boolean).slice(0, 2).join(", ") || "weniger hin und her oder Wichtiges zuerst"}.`, "Rückgängig", () => { S.ord = o; save(); update(); });
+  });
 }
 
 /* ---------- Bogen ---------- */
@@ -1303,7 +1321,7 @@ document.addEventListener("click", e => {
     if (FOOD[id]) { delete S.done[id]; logDrop(id); save(); return update(); }
     if (Date.now() - rodeAt < 700) return; rodeAt = Date.now(); // doppelt getippt zaehlt einmal
     const undo = snapshot("runs", "wish", "vl", "ord", "log"), keep = rode(id), n = runs(id).length; save(); update(view ? undefined : false);
-    toast(`${RIDE[id].name} erledigt, ${times(n)} gefahren.${keep ? " Die VirtualLine-Reservierung bleibt." : ""}`, "Rückgängig", undo);
+    const t = toast(`${RIDE[id].name} erledigt, ${times(n)} gefahren.${keep ? " Die VirtualLine-Reservierung bleibt." : ""}`, "Rückgängig", undo); if (!searching && seqOf(tour()).length > 1) toastAsk(t, "Plan neu berechnen?", () => reorder(true));
   }
   else if (act === "ride" || act === "show" || act === "station" || act === "gate" || act === "place" || act === "bench" || act === "wc" || act === "svc" || act === "spot" || act === "area" || act === "vls" || act === "wx" || act === "day") open({ k: act, id });
   else if (act === "svctab") { svcTab = b.dataset.v; update(false); }
@@ -1342,16 +1360,7 @@ document.addEventListener("click", e => {
     [cur[i], cur[j]] = [cur[j], cur[i]]; S.ord = [...cur, ...tour().skip.map(r => r.id)]; save(); update();
     ($(`#body .mv[data-id="${id}"][data-d="${b.dataset.d}"]:not(:disabled)`) || $(`#body .mv[data-id="${id}"]:not(:disabled)`))?.focus({ preventScroll: true });
   }
-  else if (act === "best") {
-    if (searching) return; searching = true; b.disabled = true; const say = t => { const x = $("#body [data-act=best] span"); if (x) x.textContent = t; }; say("Sucht …"); const key = () => JSON.stringify([S.wish, S.done, S.hide, S.plan, S.vl, S.rest, S.ord, S.tday, S.set, S.runs]), k = key(), o = S.ord;
-    bestOrder(null, p => searching && say(`${Math.round(p * 100)} %`)).then(r => {
-      searching = false; const a = r.old, z = r.T; update(); if (key() !== k) return toast("Du hast währenddessen etwas geändert. Bitte noch einmal suchen.");
-      if (r.win < 2) return toast("Deine Reihenfolge ist schon die beste, die ich finde.");
-      S.ord = [...r.ids, ...a.skip.map(x => x.id)]; save(); update();
-      const late = T => T.items.filter(x => x.over).length, w = late(a) - late(z);
-      toast(`Neue Reihenfolge: ${[w > 0 && `${w} ${w === 1 ? "Punkt passt" : "Punkte passen"} mehr in den Tag`, a.total - z.total >= 2 && `${dur(a.total - z.total)} kürzer`, a.walk - z.walk >= 2 && `${dur(a.walk - z.walk)} weniger Weg`, a.queue - z.queue >= 2 && `${dur(a.queue - z.queue)} weniger anstehen`].filter(Boolean).slice(0, 2).join(", ") || "weniger hin und her oder Wichtiges zuerst"}.`, "Rückgängig", () => { S.ord = o; save(); update(); });
-    });
-  }
+  else if (act === "best") reorder();
   else if (act === "fewer") { const undo = snapshot("runs", "log"); unrode(id); save(); update(); toast("Letzte Fahrt entfernt.", "Rückgängig", undo); }
   else if (act === "rest") { drawRest(id); $("#dlg").showModal(); }
   else if (act === "restsave") saveRest(id);

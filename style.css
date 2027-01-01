@@ -292,6 +292,9 @@ label.sw .min input{width:76px;height:44px;border:1px solid var(--rule);border-r
 /* Meldung und Dialog */
 #toast{position:fixed;z-index:1100;left:12px;right:12px;top:calc(max(10px,env(safe-area-inset-top)) + 60px);display:grid;gap:8px;justify-items:center;pointer-events:none}
 #toast div{pointer-events:auto;background:var(--ink);color:var(--bg);border-radius:12px;padding:8px 8px 8px 16px;display:flex;align-items:center;gap:12px;min-height:48px;box-shadow:0 3px 14px #0005;max-width:460px}
+#toast .ask{display:grid;grid-template-columns:1fr auto;gap:0 8px;width:min(100%,400px)}
+#toast .tq{position:relative;grid-column:1/-1;display:flex;align-items:center;gap:4px;padding:8px 0 6px;margin-top:6px;border-top:1px solid color-mix(in srgb,var(--bg) 25%,transparent);font-weight:600}#toast .tq button:first-of-type{margin-left:auto;background:var(--bg);color:var(--ink);text-decoration:none;border-radius:9px;min-width:56px}
+#toast .tq::after{content:"";position:absolute;left:0;top:-2px;width:100%;height:3px;border-radius:3px;background:var(--gold);transform-origin:left;animation:t-zeit 5s linear forwards}@keyframes t-zeit{to{transform:scaleX(0)}}@media (prefers-reduced-motion:reduce){#toast .tq::after{display:none}}
 #toast button{border:0;background:none;font-weight:700;color:inherit;text-decoration:underline;min-height:40px;padding:0 10px}
 dialog{border:0;border-radius:18px;padding:0;width:min(94vw,460px);max-height:88dvh;background:var(--bg);color:var(--ink);overscroll-behavior:contain}
 dialog::backdrop{background:#0008;overflow:hidden;overscroll-behavior:contain}
